@@ -1,10 +1,8 @@
 """Read Xiaomi parking galleries and export verified images to local media files."""
 
-from base64 import b64encode
 from hashlib import new as digest
 from hmac import compare_digest
 from http.client import HTTPSConnection, HTTPException
-from html import escape
 from pathlib import Path
 import os
 import re
@@ -138,7 +136,7 @@ def private_directory(parent):
         try:
             if directory.stat().st_mtime < cutoff:
                 for file in directory.iterdir():
-                    if re.fullmatch(r'parking-\d+\.(?:jpeg|png|webp|gif)|parking\.html', file.name):
+                    if re.fullmatch(r'parking-\d+\.(?:jpeg|png|webp|gif)', file.name):
                         file.unlink(missing_ok=True)
                 directory.rmdir()
         except OSError:
@@ -151,7 +149,7 @@ def write_private(path, data):
         stream.write(data)
 
 
-def parking_reply(cards, text, secrets, output, visual_root=None):
+def parking_reply(cards, text, secrets, output):
     card_text = cards[0][0]
     photos = [(caption, resource) for _, items in cards for _, caption, resource in items]
     private = {value for _, resource in photos for key, value in resource.items()
@@ -163,7 +161,6 @@ def parking_reply(cards, text, secrets, output, visual_root=None):
     result = {'text': body, 'appOnlyContent': True}
     directory = None
     images = []
-    visual_images = []
     for index, (caption, resource) in enumerate(photos, 1):
         try:
             metadata = resource_metadata(resource)
@@ -181,9 +178,6 @@ def parking_reply(cards, text, secrets, output, visual_root=None):
                 or any(secret and secret in caption for secret in secrets)):
             caption = f'停车照片 {index}'
         images.append({'label': caption, 'path': str(file), 'mimeType': f'image/{fmt}'})
-        if visual_root:
-            data = b64encode(plain).decode('ascii')
-            visual_images.append(f'<figure><img alt="{escape(caption)}" src="data:image/{fmt};base64,{data}"><figcaption>{escape(caption)}</figcaption></figure>')
     if not images:
         result['text'] += '\n\n' + UNAVAILABLE
         return result
@@ -191,17 +185,4 @@ def parking_reply(cards, text, secrets, output, visual_root=None):
         result['text'] += f'\n\n已显示 {len(images)} 张停车照片，另有 {len(photos) - len(images)} 张暂时无法显示。'
     result['photos'] = images
     result['appOnlyContent'] = len(images) < len(photos)
-    if visual_images and visual_root and visual_root.is_absolute() and visual_root.is_dir():
-        try:
-            visual_dir = private_directory(visual_root / '.xiaomiev')
-            visual = visual_dir / 'parking.html'
-            html = ('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>停车照片</title>'
-                    '<style>body{margin:0;font:14px system-ui;color:#ddd;background:#181818}'
-                    'main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:12px;padding:12px}'
-                    'figure{margin:0}img{display:block;width:100%;border-radius:6px}figcaption{padding:6px}</style>'
-                    '<main>' + ''.join(visual_images) + '</main></html>')
-            write_private(visual, html.encode())
-            result['orcaVisual'] = str(visual)
-        except OSError:
-            pass
     return result

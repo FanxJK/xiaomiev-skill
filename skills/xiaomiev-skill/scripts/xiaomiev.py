@@ -78,6 +78,12 @@ def settings_path():
     return Path(__file__).resolve().parents[1] / '.env'
 
 
+def photo_cache():
+    root = os.environ.get('XDG_CACHE_HOME')
+    base = Path(root) if root and Path(root).is_absolute() else Path.home() / '.cache'
+    return base.expanduser() / 'xiaomiev-skill' / 'parking-photos'
+
+
 def valid_vid(value):
     return isinstance(value, str) and bool(re.fullmatch(r'[^\s\x00-\x1f\x7f]{1,256}', value))
 
@@ -239,7 +245,7 @@ def profile(app, vid, *, details=False):
 def mileage(app, vid):
     mobile_id = app.get('mobileid')
     if not mobile_id:
-        raise CliError('mileage_unavailable', '读取累计里程需要在 .env 填写 mobileid 后重新运行 bind。')
+        return {}
     data = request_data(SUBSCRIPTIONS, {
         'vid': vid, 'iids': [ODOMETER], 'mobileId': mobile_id, 'subId': f'{mobile_id}carControl',
         'ignoreSessionDurationLimit': False, 'topics': [],
@@ -257,7 +263,7 @@ def mileage(app, vid):
                 else:
                     if 0 <= km < float('inf'):
                         return {'mileageKm': int(km) if km.is_integer() else km}
-    raise CliError('mileage_unavailable', '小米未返回该车辆的有效里程。')
+    return {}
 
 
 def envelope(value):
@@ -343,10 +349,7 @@ def chat(app, vid, chat_id, message, path=None):
                     if status == 'success' and item.get('done', True) is True and (text or cards or app_only):
                         parking = [gallery for card in cards if (gallery := extract_parking_card(card)) is not None]
                         if parking:
-                            home = Path(os.environ.get('HERMES_HOME') or Path.home() / '.hermes').expanduser()
-                            visual = os.environ.get('ORCA_CHAT_SCRATCH_DIR')
-                            return parking_reply(parking, text, credentials, home.resolve() / 'cache/images/xiaomiev',
-                                                 Path(visual) if visual else None)
+                            return parking_reply(parking, text, credentials, photo_cache())
                         if any(value in text for value in credentials if len(value) >= 5):
                             break
                         parts, drafts = [], []
@@ -443,7 +446,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description='小米车辆助手对话和基础车辆资料。')
     sub = parser.add_subparsers(dest='command', required=True)
     sub.add_parser('bind', help='读取技能目录的 .env 并绑定车辆')
-    for name, description in [('profile', '查询基础车辆资料'), ('mileage', '读取累计里程'),
+    for name, description in [('profile', '查询基础车辆资料'),
                               ('chat', '从标准输入读取原话并转发给小米车辆助手')]:
         command = sub.add_parser(name, help=description)
         command.add_argument('--json', action='store_true', help='输出 JSON')
@@ -469,18 +472,11 @@ def main(argv=None):
                 fields = task_action(path, app, vid, chat_id, args.operation, args.ref)
             elif args.command == 'profile':
                 fields = profile(app, vid, details=args.details)
-            else:
-                fields = mileage(app, vid)
         if as_json:
             print(json.dumps(fields, ensure_ascii=False))
         elif args.command in ('chat', 'task'):
             if fields['text']:
                 print(fields['text'])
-            if 'orcaVisual' in fields:
-                print(f'::orca-visual{{file={json.dumps(fields["orcaVisual"], ensure_ascii=False)}}}')
-            else:
-                for photo in fields.get('photos', []):
-                    print(f'MEDIA:{photo["path"]}')
             if fields['appOnlyContent']:
                 print(INCOMPLETE_CONTENT)
             for draft in fields.get('taskDrafts', []):
