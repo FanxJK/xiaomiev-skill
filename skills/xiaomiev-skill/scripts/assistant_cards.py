@@ -110,17 +110,31 @@ def map_link(props, state, credentials):
     return None
 
 
+def paragraph(value, credentials):
+    if (isinstance(value, str) and value.strip()
+            and not any(value == secret or len(secret) >= 5 and secret in value for secret in credentials)):
+        return value
+    return ''
+
+
+def paragraph_text(node, state, credentials):
+    value = resolve(obj(node.get('props')).get('text'), state, fields={'content_text'})
+    return paragraph(value, credentials)
+
+
+def text_card(nodes, state, credentials):
+    if any(node['type'] not in LAYOUTS | {'Paragraph'} or node.get('visible', True) is not True
+           or node.get('repeat') or node.get('on') for node in nodes):
+        return ''
+    parts = (paragraph_text(node, state, credentials) for node in nodes if node['type'] == 'Paragraph')
+    return '\n\n'.join(dict.fromkeys(filter(None, parts)))
+
+
 def map_card(reply, nodes, state, credentials):
     if not all(node['type'] in MAP_NODES for node in nodes):
         return ''
     links = []
     parts = []
-
-    def paragraph(value):
-        if (isinstance(value, str) and value.strip()
-                and not any(value == secret or len(secret) >= 5 and secret in value for secret in credentials)):
-            return value
-        return ''
 
     for node in nodes:
         props = obj(node.get('props'))
@@ -130,13 +144,13 @@ def map_card(reply, nodes, state, credentials):
                 return ''
             links.append(link)
         elif node['type'] == 'Paragraph':
-            parts.append(paragraph(resolve(props.get('text'), state, fields={'content_text'})))
+            parts.append(paragraph_text(node, state, credentials))
     if not links:
         return ''
     routes = {link for link in links if '/navigation?' in link or link == ROUTE_SUMMARY}
     if len(routes) > 1:
         links = [link for link in links if link not in routes] + [ROUTE_SUMMARY]
-    intro = paragraph(reply.get('text')) if not any(parts) or any('/marker?' in link for link in links) else ''
+    intro = paragraph(reply.get('text'), credentials) if not any(parts) or any('/marker?' in link for link in links) else ''
     return '\n\n'.join(dict.fromkeys(part for part in [intro, *parts, *links] if part))
 
 
@@ -311,6 +325,7 @@ def render_card(reply, credentials):
         nodes = list(walk(spec))
         if any(node['type'] == 'Map' for node in nodes):
             return map_card(reply, nodes, state, credentials), []
-        return task_card(spec, nodes, state, credentials)
+        text, drafts = task_card(spec, nodes, state, credentials)
+        return text or text_card(nodes, state, credentials), drafts
     except (KeyError, ValueError, TypeError, RecursionError):
         return '', []
