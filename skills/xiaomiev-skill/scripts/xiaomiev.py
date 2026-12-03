@@ -23,7 +23,8 @@ SUBSCRIPTIONS = '/mobile/clientbusiness/IcccCarControlService/subscriptions'
 OWNER = '/mobile/physicalkey/physical-key/batch-query'
 ODOMETER = '13.2.1'
 CREDENTIALS = ('serviceToken', 'cUserId', 'mobileid')
-LABELS = {'name': '车辆昵称', 'model': '型号', 'carPlate': '车牌', 'systemVersion': '版本信息',
+LABELS = {'name': '车辆昵称', 'model': '型号', 'carPlate': '车牌',
+          'otaVersion': 'OTA 版本', 'version': '车机完整版本',
           'ownerNickname': '车主昵称', 'mileageKm': '累计里程（公里）'}
 AUTH_MESSAGE = '小米拒绝了当前登录状态，请更新 .env 后重新运行 bind。'
 INCOMPLETE_CONTENT = '本次回复有部分内容未能显示，或有操作未能确认。'
@@ -163,7 +164,8 @@ def display_fields(car, owner=None):
         'name': car.get('carName'),
         'model': car.get('carModel'),
         'carPlate': car.get('carPlate'),
-        'systemVersion': car.get('otaVersion') or car.get('version'),
+        'otaVersion': car.get('otaVersion'),
+        'version': car.get('version'),
         'ownerNickname': (owner or {}).get('nickName'),
     }
     return {key: value for key, value in fields.items() if value is not None and value != ''}

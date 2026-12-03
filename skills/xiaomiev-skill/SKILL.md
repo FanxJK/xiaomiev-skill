@@ -9,7 +9,7 @@ license: MIT
 
 使用 `python3` 运行本 Skill 内的 `scripts/xiaomiev.py`，将脚本路径解析为绝对路径。
 
-- 查询车辆基础信息或未指定范围的车辆资料时，运行 `python3 <脚本路径> profile --json`。回复只按顺序逐项展示车辆昵称 `name`、型号 `model`、车牌 `carPlate`、版本信息 `systemVersion`、车主昵称 `ownerNickname`、累计里程 `mileageKm`。缺失项显示「暂无」，累计里程按公里显示，`0` 显示为 `0 公里`。
+- 查询车辆基础信息或未指定范围的车辆资料时，运行 `python3 <脚本路径> profile --json`。回复只按顺序逐项展示车辆昵称 `name`、型号 `model`、车牌 `carPlate`、OTA 版本 `otaVersion`、车机完整版本 `version`、车主昵称 `ownerNickname`、累计里程 `mileageKm`。两个版本分别原样展示。缺失项显示「暂无」，累计里程按公里显示，`0` 显示为 `0 公里`。
 - 用户明确查询详细资料时，运行 `python3 <脚本路径> profile --details --json`，从 `vehicleDetails` 中按用户所问原样展示，保留上游的字段值、单位及空值。只查累计里程时运行 `python3 <脚本路径> mileage --json`，将 `mileageKm` 按公里显示。
 - 除下述计划任务修改流程外，其他小米汽车请求使用 `python3 <脚本路径> chat --json`，把用户本轮原话作为 UTF-8 数据送入标准输入。保留原话的字词和换行。展示 `text`，保留路线、地点的地图链接和任务卡片详情。若回复有缺项，说明具体缺少的内容或未确认的操作结果。
 - `taskDrafts` 包含本次可在聊天中确认的草稿。展示草稿名称、触发条件、时间和动作等实际返回的内容，先等用户明确选定并确认。再用 `python3 <脚本路径> task confirm <ref> --json` 提交指定草稿，或用 `task cancel <ref> --json` 放弃指定草稿。放弃只清除本地草稿。收到 `task_unverified` 时，按任务类别和完整名称回查已保存的列表或详情，根据实际结果回复。
