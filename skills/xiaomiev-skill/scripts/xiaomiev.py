@@ -2,7 +2,9 @@
 import argparse
 from base64 import b64decode, b64encode
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from http.client import HTTPSConnection, HTTPException
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -13,10 +15,10 @@ from typing import Any
 
 from assistant_cards import render_card
 from parking_photos import extract_parking_card, parking_reply
-from task_drafts import DraftError, commit_body, register_drafts, take_draft, valid_id
+from service_renewal import MOBILE_HOST, RENEWAL_FIELDS, RenewalError, exchange_session, valid_cookie
+from task_drafts import DraftError, binding_key, commit_body, register_drafts, remove_binding, take_draft, valid_id
 
 
-HOST = 'mobile.iccc.xiaomiev.com'
 CHAT_HOST = 'chat.iccc.xiaomiev.com'
 LIST = '/mobile/clientbusiness/IcccUserAuthService/getUserCarListV3'
 SUBSCRIPTIONS = '/mobile/clientbusiness/IcccCarControlService/subscriptions'
@@ -26,7 +28,10 @@ CREDENTIALS = ('serviceToken', 'cUserId', 'mobileid')
 LABELS = {'name': '车辆昵称', 'model': '型号', 'carPlate': '车牌',
           'otaVersion': 'OTA 版本', 'version': '车机完整版本',
           'ownerNickname': '车主昵称', 'mileageKm': '累计里程（公里）'}
-AUTH_MESSAGE = '小米拒绝了当前登录状态，请更新 .env 后重新运行 bind。'
+AUTH_MESSAGE = '小米拒绝了当前 serviceToken。请在本机更新已授权的凭据。'
+FORBIDDEN_MESSAGE = '小米拒绝了这项请求的访问权限（403）。'
+RENEWED_MESSAGE = '已续期并保留现有车辆和助手会话设置。旧任务草稿已失效，请重新获取并确认草稿。'
+SUBMISSION_MESSAGE = '本次请求仅发送了一次，结果可能已生效。请先回查状态，再决定是否重新操作。'
 INCOMPLETE_CONTENT = '本次回复有部分内容未能显示，或有操作未能确认。'
 
 
@@ -36,15 +41,26 @@ class CliError(Exception):
         self.code = code
 
 
+@dataclass(frozen=True)
+class Settings:
+    app: dict[str, str] = field(repr=False)
+    vid: str | None = field(repr=False)
+    chat_id: str | None = field(repr=False)
+    renewal: dict[str, str] = field(repr=False)
+    original: bytes = field(repr=False)
+
+    @property
+    def draft_binding(self):
+        return binding_key(self.app, self.vid, self.chat_id)
+
+
 def app_fields(fields):
     app = {}
     for key in CREDENTIALS:
         value = fields.get(key)
         if key == 'mobileid' and not value:
             continue
-        if not isinstance(value, str) or not re.fullmatch(r'[\x21-\x7e]{1,4096}', value):
-            raise ValueError('credential')
-        if any(char in value for char in '";,\\'):
+        if not valid_cookie(value):
             raise ValueError('credential')
         app[key] = value
     return app
@@ -52,20 +68,21 @@ def app_fields(fields):
 
 def read_settings(path):
     try:
-        with path.open(encoding='utf-8-sig') as stream:
-            fields = {}
-            for line in stream:
-                key, separator, value = line.partition('=')
-                key = key.strip()
-                if key in (*CREDENTIALS, 'vid', 'chatId'):
-                    if not separator or key in fields:
-                        raise ValueError('assignment')
-                    fields[key] = value.strip()
-        app = app_fields(fields)
+        original = path.read_bytes()
+        fields = {}
+        for line in StringIO(original.decode('utf-8-sig'), newline=None):
+            key, separator, value = line.partition('=')
+            key = key.strip()
+            if key in (*CREDENTIALS, *RENEWAL_FIELDS, 'vid', 'chatId'):
+                if not separator or key in fields:
+                    raise ValueError('assignment')
+                fields[key] = value.strip()
+        app = app_fields(fields) if any(fields.get(key) for key in CREDENTIALS[:2]) else {}
         vid, chat_id = fields.get('vid') or None, fields.get('chatId') or None
         if any(value is not None and not valid_vid(value) for value in (vid, chat_id)):
             raise ValueError('binding')
-        return app, vid, chat_id
+        renewal = {key: fields[key] for key in RENEWAL_FIELDS if fields.get(key)}
+        return Settings(app, vid, chat_id, renewal, original)
     except FileNotFoundError:
         raise CliError('not_bound', '请在技能目录创建 .env，填写小米汽车 App 凭据后运行 bind。') from None
     except OSError:
@@ -88,17 +105,63 @@ def valid_vid(value):
     return isinstance(value, str) and bool(re.fullmatch(r'[^\s\x00-\x1f\x7f]{1,256}', value))
 
 
-def save_settings(path, app, vid, chat_id):
+@contextmanager
+def settings_lock(path):
+    fd = os.open(path.with_name(f'{path.name}.lock'), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        if os.name == 'nt':
+            import msvcrt
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def updated_settings(original, updates):
+    remaining = updates.copy()
+    lines = []
+    for line in StringIO(original.decode('utf-8'), newline=''):
+        key, _, _ = line.partition('=')
+        name = key.removeprefix('\ufeff').strip()
+        if name in remaining:
+            end = len(line.rstrip('\r\n'))
+            line = f'{key}={remaining.pop(name)}{line[end:]}'
+        lines.append(line)
+    if remaining:
+        if lines and not lines[-1].endswith(('\r', '\n')):
+            lines.append('\n')
+        lines.extend(f'{key}={value}\n' for key, value in remaining.items())
+    return ''.join(lines).encode('utf-8')
+
+
+def save_settings(path, settings, updates, new_binding):
     temp = None
     try:
-        with NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, prefix='.env.',
-                               delete=False) as stream:
+        with NamedTemporaryFile(dir=path.parent, prefix='.env.', delete=False) as stream:
             temp = Path(stream.name)
-            fields = {key: app.get(key, '') for key in CREDENTIALS}
-            for key, value in {**fields, 'vid': vid, 'chatId': chat_id or ''}.items():
-                stream.write(f'{key}={value}\n')
-        temp.replace(path)
-        temp = None
+            stream.write(updated_settings(settings.original, updates))
+            stream.flush()
+            os.fsync(stream.fileno())
+        with settings_lock(path):
+            try:
+                current = path.read_bytes()
+            except FileNotFoundError:
+                current = None
+            if current != settings.original:
+                raise CliError('settings_changed', '技能目录中的 .env 已被修改，请检查当前配置后重试。')
+            temp.replace(path)
+            temp = None
+            if settings.app and settings.vid is not None and settings.chat_id is not None:
+                previous_binding = settings.draft_binding
+                if previous_binding != new_binding:
+                    try:
+                        remove_binding(path, previous_binding)
+                    except DraftError:
+                        # The configuration has already been replaced successfully.
+                        pass
     except OSError:
         raise CliError('storage_unavailable', '无法保存技能目录中的 .env，请检查目录权限。') from None
     finally:
@@ -110,18 +173,46 @@ def save_settings(path, app, vid, chat_id):
 
 
 @contextmanager
+def current_draft_binding(path, app, vid, chat_id):
+    try:
+        with settings_lock(path):
+            # An in-flight response may have started before this binding was removed.
+            yield read_settings(path).draft_binding == binding_key(app, vid, chat_id)
+    except OSError:
+        raise DraftError('draft_storage', '无法访问本地任务草稿。') from None
+
+
+def token_expired(payload):
+    return any(payload.get(key) == 'token_expired' for key in ('code', 'status'))
+
+
+@contextmanager
 def post(host, route, body, headers, timeout):
     connection = HTTPSConnection(host, timeout=timeout)
     try:
         connection.request('POST', route, json.dumps(body), {'Content-Type': 'application/json', **headers})
         with connection.getresponse() as response:
-            if response.status in (401, 403):
+            if response.status == 401:
                 raise CliError('upstream_auth', AUTH_MESSAGE)
+            if response.status == 403:
+                try:
+                    payload = json.loads(response.read(8193))
+                except (HTTPException, OSError, ValueError, RecursionError):
+                    payload = None
+                if isinstance(payload, dict) and token_expired(payload):
+                    raise CliError('upstream_auth', AUTH_MESSAGE)
+                raise CliError('upstream_forbidden', FORBIDDEN_MESSAGE)
             if response.status != 200:
                 raise CliError('upstream_error', '小米服务未返回成功响应。')
             yield response
     finally:
         connection.close()
+
+
+def auth_failed(payload):
+    code = payload.get('code')
+    return (token_expired(payload) or code in (401, '401')
+            or (code is None and payload.get('status') == 'unauthorized'))
 
 
 def request_data(route, body, app, *, timeout=10):
@@ -135,7 +226,7 @@ def request_data(route, body, app, *, timeout=10):
     headers['Cookie'] = '; '.join(cookies)
 
     try:
-        with post(HOST, route, body, headers, timeout) as response:
+        with post(MOBILE_HOST, route, body, headers, timeout) as response:
             payload = json.load(response)
     except TimeoutError:
         raise CliError('upstream_timeout', '查询小米汽车服务超时。') from None
@@ -144,9 +235,11 @@ def request_data(route, body, app, *, timeout=10):
 
     if not isinstance(payload, dict):
         raise CliError('upstream_error', '小米汽车服务返回了无法识别的响应。')
-    code = payload.get('code')
-    if code in (401, 403, '401', '403'):
+    if auth_failed(payload):
         raise CliError('upstream_auth', AUTH_MESSAGE)
+    code = payload.get('code')
+    if code in (403, '403'):
+        raise CliError('upstream_forbidden', FORBIDDEN_MESSAGE)
     data = payload.get('data')
     if code not in (None, 0, 200) or not isinstance(data, dict):
         raise CliError('upstream_error', '小米汽车服务未返回有效数据。')
@@ -206,15 +299,38 @@ def select_car(cars, previous):
 
 
 def bind(path):
-    app, previous, _ = read_settings(path)
+    settings = read_settings(path)
+    derived = {}
+    if not settings.app:
+        derived = exchange_session(settings.renewal)
+        derived['mobileid'] = settings.renewal['deviceId']
+    app = settings.app or derived
     cars = vehicles(app)
-    vid = select_car(cars, previous)
-    save_settings(path, app, vid, chat_session(app, vid))
+    vid = select_car(cars, settings.vid)
+    chat_id = chat_session(app, vid)
+    save_settings(path, settings, {**derived, 'vid': vid, 'chatId': chat_id}, binding_key(app, vid, chat_id))
     return display_fields(cars[vid])
 
 
-def profile(app, vid, *, details=False):
-    car = vehicles(app).get(vid)
+def renew_settings(path, settings):
+    session = exchange_session(settings.renewal, expected_c_user_id=settings.app['cUserId'])
+    service_token = session['serviceToken']
+    if service_token == settings.app['serviceToken']:
+        raise CliError('renewal_unchanged', '小米未提供新的 serviceToken，原配置已保留。')
+    candidate = {**settings.app, **session}
+    try:
+        car = vehicles(candidate).get(settings.vid)
+    except CliError:
+        raise CliError('renewal_validation_failed', '新令牌未通过车辆查询验证，原配置已保留。') from None
+    if car is None:
+        raise CliError('renewal_vehicle_mismatch', '新令牌无法查到原绑定车辆，原配置已保留。')
+    save_settings(path, settings, {'serviceToken': service_token}, binding_key(candidate, settings.vid, settings.chat_id))
+    return candidate, car
+
+
+def profile(app, vid, *, details=False, car=None):
+    if car is None:
+        car = vehicles(app).get(vid)
     if car is None:
         raise CliError('vehicle_not_available', '当前账号的车辆列表中找不到已绑定车辆，请重新绑定。')
     owner = None
@@ -222,7 +338,7 @@ def profile(app, vid, *, details=False):
         try:
             data = request_data(OWNER, {'vidList': [vid]}, app, timeout=2)
         except CliError as error:
-            if error.code == 'upstream_auth':
+            if error.code in ('upstream_auth', 'upstream_forbidden'):
                 raise
         else:
             entries = data.get('keyInfos')
@@ -237,8 +353,9 @@ def profile(app, vid, *, details=False):
     if 'mobileid' in app:
         try:
             return {**fields, **mileage(app, vid)}
-        except CliError:
-            pass
+        except CliError as error:
+            if error.code == 'upstream_auth':
+                raise
     return fields
 
 
@@ -330,7 +447,7 @@ def chat(app, vid, chat_id, message, path=None):
             for item in chat_events(response):
                 frames.append(item)
                 kind, status = item.get('type'), item.get('status')
-                if status in ('unauthorized', 'token_expired'):
+                if auth_failed(item):
                     raise CliError('upstream_auth', AUTH_MESSAGE)
                 if kind == 'error' or 'error' in item:
                     break
@@ -368,7 +485,11 @@ def chat(app, vid, chat_id, message, path=None):
                         result = {'text': '\n\n'.join(dict.fromkeys(filter(None, [text, *parts]))),
                                   'appOnlyContent': app_only}
                         if drafts:
-                            registered = register_drafts(path, app, vid, chat_id, frames, drafts) if path else []
+                            registered = []
+                            if path:
+                                with current_draft_binding(path, app, vid, chat_id) as current:
+                                    if current:
+                                        registered = register_drafts(path, app, vid, chat_id, frames, drafts)
                             if registered:
                                 result['taskDrafts'] = registered
                             if len(registered) != len(drafts):
@@ -383,7 +504,10 @@ def chat(app, vid, chat_id, message, path=None):
 def task_action(path, app, vid, chat_id, operation, ref):
     if chat_id is None:
         raise CliError('session_missing', '已有车辆绑定缺少车辆助手会话，请运行一次 bind。')
-    draft = take_draft(path, app, vid, chat_id, ref)
+    with current_draft_binding(path, app, vid, chat_id) as current:
+        if not current:
+            raise DraftError('draft_binding_changed', '这份草稿属于旧的登录状态或绑定，请重新获取并确认草稿。')
+        draft = take_draft(path, app, vid, chat_id, ref)
     if operation == 'cancel':
         return {'text': '已放弃本次确认。', 'appOnlyContent': False}
     body = commit_body(draft, vid, chat_id)
@@ -396,6 +520,8 @@ def task_action(path, app, vid, chat_id, operation, ref):
             if response.headers.get_content_type() != 'text/event-stream':
                 raise ValueError('content type')
             for item in chat_events(response):
+                if auth_failed(item):
+                    raise CliError('upstream_auth', AUTH_MESSAGE)
                 if (frames and frames[0].get('type') == 'query_created'
                         and frames[-1].get('type') != 'done'
                         and item.get('type') in intermediate and 'error' not in item
@@ -432,14 +558,51 @@ def task_action(path, app, vid, chat_id, operation, ref):
     raise CliError('task_unverified', f'未能验证任务操作结果（{reason}），请查询任务状态后再操作。')
 
 
-def read_message():
+def read_message(message=None):
     try:
-        value = sys.stdin.buffer.read()
+        value = sys.stdin.buffer.read() if message is None else message.encode('utf-8')
         if not value.strip():
             raise ValueError('message length')
         return value.decode('utf-8')
     except (ValueError, OSError):
-        raise CliError('invalid_message', '请通过标准输入提供一条 UTF-8 消息。') from None
+        raise CliError('invalid_message', '请通过位置参数或标准输入提供一条 UTF-8 消息。') from None
+
+
+def run_bound(path, settings, args):
+    app, vid, chat_id = settings.app, settings.vid, settings.chat_id
+    if not app or vid is None:
+        raise CliError('not_bound', '请先运行 bind 绑定车辆。')
+    notice = {'sessionRenewed': True, 'sessionNotice': RENEWED_MESSAGE}
+    if args.command == 'renew':
+        renew_settings(path, settings)
+        return notice
+
+    try:
+        if args.command == 'profile':
+            return profile(app, vid, details=args.details)
+        if args.command == 'chat':
+            return chat(app, vid, chat_id, read_message(args.message), path)
+        return task_action(path, app, vid, chat_id, args.operation, args.ref)
+    except CliError as error:
+        if error.code != 'upstream_auth':
+            raise
+        if not settings.renewal:
+            if args.command == 'profile':
+                raise
+            raise CliError(error.code, f'{error} {SUBMISSION_MESSAGE}') from None
+
+    try:
+        candidate, car = renew_settings(path, settings)
+    except (CliError, RenewalError) as error:
+        if args.command == 'profile':
+            raise
+        raise CliError(error.code, f'{error} {SUBMISSION_MESSAGE}') from None
+    if args.command == 'profile':
+        try:
+            return {**profile(candidate, vid, details=args.details, car=car), **notice}
+        except CliError as error:
+            raise CliError(error.code, f'{error} {RENEWED_MESSAGE}') from None
+    raise CliError('session_renewed_request_unverified', f'{RENEWED_MESSAGE} {SUBMISSION_MESSAGE}')
 
 
 def main(argv=None):
@@ -447,11 +610,14 @@ def main(argv=None):
     sub = parser.add_subparsers(dest='command', required=True)
     sub.add_parser('bind', help='读取技能目录的 .env 并绑定车辆')
     for name, description in [('profile', '查询基础车辆资料'),
-                              ('chat', '从标准输入读取原话并转发给小米车辆助手')]:
+                              ('renew', '续期登录状态并保留原绑定'),
+                              ('chat', '将原话转发给小米车辆助手')]:
         command = sub.add_parser(name, help=description)
         command.add_argument('--json', action='store_true', help='输出 JSON')
         if name == 'profile':
             command.add_argument('--details', action='store_true', help='一并显示已绑定车辆的详细字段')
+        elif name == 'chat':
+            command.add_argument('message', nargs='?', help='消息原文，省略时读取标准输入')
     action = sub.add_parser('task', help='确认或放弃指定任务草稿')
     action.add_argument('operation', choices=['confirm', 'cancel'])
     action.add_argument('ref', help='已展示草稿的 ref')
@@ -463,15 +629,7 @@ def main(argv=None):
         if args.command == 'bind':
             fields = bind(path)
         else:
-            app, vid, chat_id = read_settings(path)
-            if vid is None:
-                raise CliError('not_bound', '请先运行 bind 绑定车辆。')
-            if args.command == 'chat':
-                fields = chat(app, vid, chat_id, read_message(), path)
-            elif args.command == 'task':
-                fields = task_action(path, app, vid, chat_id, args.operation, args.ref)
-            elif args.command == 'profile':
-                fields = profile(app, vid, details=args.details)
+            fields = run_bound(path, read_settings(path), args)
         if as_json:
             print(json.dumps(fields, ensure_ascii=False))
         elif args.command in ('chat', 'task'):
@@ -484,7 +642,7 @@ def main(argv=None):
         else:
             if args.command == 'bind':
                 print('已绑定车辆。')
-            elif not fields:
+            elif not any(key in fields for key in (*LABELS, 'vehicleDetails')) and args.command == 'profile':
                 print('小米暂未返回可展示的车辆资料。')
             for key, value in fields.items():
                 if key in LABELS:
@@ -492,10 +650,12 @@ def main(argv=None):
                 elif key == 'vehicleDetails':
                     print('车辆详细字段')
                     print(json.dumps(value, ensure_ascii=False, indent=2))
+                elif key == 'sessionNotice':
+                    print(value)
     except KeyboardInterrupt:
         print('已取消。', file=sys.stderr)
         return 130
-    except (CliError, DraftError) as error:
+    except (CliError, DraftError, RenewalError) as error:
         message = json.dumps({'code': error.code, 'message': str(error)}, ensure_ascii=False) if as_json else str(error)
         print(message, file=sys.stderr)
         return 1

@@ -5,14 +5,12 @@ from hashlib import sha256
 import json
 import re
 import sqlite3
-import time
 from uuid import uuid4
 
 from assistant_cards import obj
 
 ID = re.compile(r'[A-Za-z0-9_.:-]{1,256}')
 REF = re.compile(r'[a-f0-9]{32}')
-TTL = 15 * 60
 PREVIEW_STAGES = {'progress', 'internal_link', 'phoenix_trace_link', 'text', 'thinking', 'thinking_chunk', 'runtime_log'}
 ACTION_FIELDS = {'item_id', 'card_id', 'intent', 'draft_state', 'draft_version'}
 
@@ -80,22 +78,43 @@ def binding_key(app, vid, chat_id):
 
 
 @contextmanager
-def registry(path):
-    directory = path.parent / '.task-drafts'
+def registry(path, *, create=True, timeout=5):
+    database = path.parent / '.task-drafts' / 'drafts.sqlite3'
     connection = None
     try:
-        directory.mkdir(mode=0o700, exist_ok=True)
-        connection = sqlite3.connect(directory / 'drafts.sqlite3')
+        if create:
+            database.parent.mkdir(mode=0o700, exist_ok=True)
+            connection = sqlite3.connect(database, timeout=timeout)
+        else:
+            if not database.is_file():
+                yield None
+                return
+            connection = sqlite3.connect(f'{database.absolute().as_uri()}?mode=rw', uri=True, timeout=timeout)
         with connection:
-            connection.execute('''CREATE TABLE IF NOT EXISTS drafts (
-                ref TEXT PRIMARY KEY, binding TEXT NOT NULL, item TEXT NOT NULL,
-                expires REAL NOT NULL, payload TEXT, UNIQUE(binding, item))''')
+            if create:
+                connection.execute('''CREATE TABLE IF NOT EXISTS drafts (
+                    ref TEXT PRIMARY KEY, binding TEXT NOT NULL, item TEXT NOT NULL,
+                    expires REAL NOT NULL, payload TEXT, UNIQUE(binding, item))''')
             yield connection
     except (sqlite3.Error, OSError):
         raise DraftError('draft_storage', '无法访问本地任务草稿。') from None
     finally:
         if connection is not None:
             connection.close()
+
+
+def remove_binding(path, binding):
+    with registry(path, create=False, timeout=0.25) as db:
+        if db is None:
+            return
+        deleted = db.execute('DELETE FROM drafts WHERE binding = ?', (binding,)).rowcount
+        db.commit()
+        if deleted:
+            free_pages = db.execute('PRAGMA freelist_count').fetchone()[0]
+            page_count = db.execute('PRAGMA page_count').fetchone()[0]
+            # SQLite reuses free pages. Rebuild only when enough of the file can be reclaimed.
+            if free_pages >= 64 and free_pages * 4 >= page_count:
+                db.execute('VACUUM')
 
 
 def register_drafts(path, app, vid, chat_id, frames, drafts):
@@ -111,9 +130,7 @@ def register_drafts(path, app, vid, chat_id, frames, drafts):
         return []
     binding = binding_key(app, vid, chat_id)
     entries = []
-    now = time.time()
     with registry(path) as db:
-        db.execute('UPDATE drafts SET payload = NULL WHERE expires <= ? AND payload IS NOT NULL', (now,))
         for draft in drafts:
             data = commit_data(draft)
             if data is None:
@@ -125,7 +142,9 @@ def register_drafts(path, app, vid, chat_id, frames, drafts):
                 continue
             item = sha256(data['workspaceAction']['item_id'].encode()).hexdigest()
             ref = uuid4().hex
-            db.execute('INSERT OR IGNORE INTO drafts VALUES (?, ?, ?, ?, ?)', (ref, binding, item, now + TTL, encoded))
+            # Keep a placeholder for the legacy NOT NULL expires column.
+            db.execute('INSERT OR IGNORE INTO drafts (ref, binding, item, expires, payload) VALUES (?, ?, ?, 0, ?)',
+                       (ref, binding, item, encoded))
             existing = db.execute('SELECT ref, payload FROM drafts WHERE binding = ? AND item = ?', (binding, item)).fetchone()
             if existing and existing[1] == encoded:
                 entries.append({'ref': existing[0], 'kind': draft['kind'], 'intent': draft['intent'], 'title': draft['name']})
@@ -134,13 +153,14 @@ def register_drafts(path, app, vid, chat_id, frames, drafts):
 
 def take_draft(path, app, vid, chat_id, ref):
     if REF.fullmatch(ref):
-        with registry(path) as db:
-            binding = binding_key(app, vid, chat_id)
-            now = time.time()
-            db.execute('BEGIN IMMEDIATE')
-            row = db.execute('SELECT payload FROM drafts WHERE ref = ? AND binding = ? AND expires > ?',
-                             (ref, binding, now)).fetchone()
-            if row and row[0] is not None:
-                db.execute('UPDATE drafts SET payload = NULL WHERE ref = ?', (ref,))
-                return json.loads(row[0])
-    raise DraftError('draft_unavailable', '找不到这份可操作的草稿，或草稿已处理、过期。')
+        with registry(path, create=False) as db:
+            if db is not None:
+                binding = binding_key(app, vid, chat_id)
+                db.execute('BEGIN IMMEDIATE')
+                row = db.execute('SELECT binding, payload FROM drafts WHERE ref = ?', (ref,)).fetchone()
+                if row and row[1] is not None:
+                    if row[0] != binding:
+                        raise DraftError('draft_binding_changed', '这份草稿属于旧的登录状态或绑定，请重新获取并确认草稿。')
+                    db.execute('UPDATE drafts SET payload = NULL WHERE ref = ?', (ref,))
+                    return json.loads(row[1])
+    raise DraftError('draft_unavailable', '找不到这份可操作的草稿，或草稿已处理。')
