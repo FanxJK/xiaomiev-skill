@@ -6,6 +6,14 @@
 
 车辆休眠时，主动刷新车端状态可能唤醒车辆。频繁唤醒会增加停车耗电，影响续航。因此，日常问题由小米的云端车辆助手处理。只有绑定车辆和查询基础资料时，Skill 会直接调用小米服务接口。
 
+## 安装
+
+```sh
+npx skills add FanxJK/xiaomiev-skill --skill xiaomiev-skill
+```
+
+安装后从仓库根目录取得 `.env.example`，在已安装的技能目录创建 `.env`，再按下文绑定车辆。也可以手动安装：将仓库里的 `skills/xiaomiev-skill` 复制到客户端的技能目录。
+
 ## 绑定车辆
 
 1. 打开本人已登录的小米汽车 App，用抓包工具找到发往 `mobile.iccc.xiaomiev.com` 的 `getUserCarListV3` 请求。
@@ -17,7 +25,7 @@
    | `cUserId` | 请求头 `Cookie` 中的 `cUserId` |
    | `mobileid` | 独立的 `mobileid` 请求头 |
 
-3. 在项目根目录运行 `python3 skills/xiaomiev-skill/scripts/xiaomiev.py bind`。单车自动绑定，多车按序号选择。更新绑定时可以按 Enter 保留仍在车辆列表中的当前车辆。
+3. 在仓库根目录运行 `python3 skills/xiaomiev-skill/scripts/xiaomiev.py bind`；已安装技能时，在技能目录运行 `python3 scripts/xiaomiev.py bind`。单车自动绑定，多车按序号选择。更新绑定时可以按 Enter 保留仍在车辆列表中的当前车辆。
 
 `bind` 会把车辆 ID 和助手会话 ID 写回技能目录的 `.env`。查询和对话读取调用的脚本所属技能目录内的这份文件，与命令运行时所在目录无关。登录过期时，更新 `.env` 并重新运行 `bind`。`.env` 包含登录凭据，请保留在本地。
 
