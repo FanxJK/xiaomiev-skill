@@ -8,6 +8,7 @@ LAYOUTS = {'Container', 'Column', 'Row', 'Card', 'Section', 'List', 'ListItem'}
 MAP_NODES = LAYOUTS | {'Text', 'Paragraph', 'Label', 'Heading', 'Spacer', 'Divider', 'Icon', 'Map'}
 TASK_BUTTONS = {'hyperTask': 'submit_hyper_task_approval', 'scheduledTask': 'scheduled_task_confirm'}
 TASK_LABELS = {'hyperTask': '超级任务', 'scheduledTask': '计划任务'}
+DRAFT_LABELS = {'delete': '删除预览', 'update': '修改草稿'}
 ROUTE_SUMMARY = '车辆助手返回了路线卡片，当前聊天无法显示卡片中的实时路况。'
 DISPLAY_FIELDS = {'content_text', 'text', 'title', 'subtitle', 'description', 'label', 'displayValue'}
 
@@ -243,7 +244,8 @@ def task_card(spec, nodes, state, credentials):
         for draft in drafts:
             kind = TASK_LABELS[draft['kind']]
             title = draft['title']
-            heading = f'**{kind}删除预览 · {title}（待确认）**' if draft['intent'] == 'delete' else f'**{kind}草稿 · {title}（待确认）**'
+            label = DRAFT_LABELS.get(draft['intent'], '草稿')
+            heading = f'**{kind}{label} · {title}（待确认）**'
             parts.extend(filter(None, (heading, format_fields(draft['fields']))))
         return '\n\n'.join(parts), drafts
     elements = obj(spec.get('elements'))

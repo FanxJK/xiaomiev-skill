@@ -113,7 +113,7 @@ def resource_metadata(resource):
 
 
 def decode_image(ciphertext, metadata):
-    # Import only for parking photos. Bind, profile, mileage and other replies use the standard library.
+    # Load the optional dependency only when decoding photos.
     from Crypto.Cipher import AES
     from Crypto.Util.Padding import unpad
 

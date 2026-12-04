@@ -1,16 +1,19 @@
 """Validate and store the workspace actions offered by Xiaomi task cards."""
 
-from contextlib import contextmanager
 from hashlib import sha256
 import json
+from math import isfinite
+import os
+from pathlib import Path
 import re
-import sqlite3
+from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
 from assistant_cards import obj
 
 ID = re.compile(r'[A-Za-z0-9_.:-]{1,256}')
 REF = re.compile(r'[a-f0-9]{32}')
+DIGEST = re.compile(r'[a-f0-9]{64}')
 PREVIEW_STAGES = {'progress', 'internal_link', 'phoenix_trace_link', 'text', 'thinking', 'thinking_chunk', 'runtime_log'}
 ACTION_FIELDS = {'item_id', 'card_id', 'intent', 'draft_state', 'draft_version'}
 
@@ -33,43 +36,53 @@ def commit_body(draft, vid, chat_id):
     return {'vid': vid, 'chatId': chat_id, 'requestType': 'chat', **draft['commit']}
 
 
-def commit_data(draft):
-    workspace = draft['task']['workspace']
-    intent = draft['intent']
-    hyper = draft['kind'] == 'hyperTask'
-    action = workspace if hyper else obj(workspace.get('workspaceAction'))
-    extra = 'allowed_actions' if hyper else 'action'
-    if (set(action) != ACTION_FIELDS | {extra} or not valid_id(action.get('item_id'))
-            or not valid_id(action.get('card_id')) or action.get('draft_state') != 'draft'
-            or type(action.get('draft_version')) is not int or action['draft_version'] != 1
-            or action.get('intent') != intent or intent not in (('create', 'delete') if hyper else ('create',))):
-        return None
-    if hyper:
-        allowed = action['allowed_actions']
-        if (not isinstance(allowed, list) or not allowed or not all(
-                obj(entry).get('type') == 'commit' and nonempty(entry.get('value'))
-                and all(type(value) in (type(None), str, int, float, bool) for value in entry.values()) for entry in allowed)):
-            return None
-        if intent == 'create' and not any(label == '动作' and value for label, value in draft['fields']):
-            return None
-        if intent == 'delete' and re.fullmatch(r'(?:确认)?(?:删除|移除)?(?:这(?:些|个)|所选)?(?:超级)?任务(?:确认)?', draft['name']):
-            return None
-        return {'workspaceAction': {**action, 'action': 'commit'}}
-    updates = workspace.get('cardUpdates')
-    if (set(workspace) != {'workspaceAction', 'cardUpdates'} or action['action'] != 'commit'
-            or not isinstance(updates, list) or len(updates) != 1):
-        return None
+def valid_action(action, intent):
+    return (valid_id(action.get('item_id')) and valid_id(action.get('card_id'))
+            and action.get('draft_state') == 'draft' and type(action.get('draft_version')) is int
+            and action['draft_version'] == 1 and action.get('intent') == intent
+            and action.get('action') == 'commit')
+
+
+def valid_commit(commit, intent, title):
+    action = obj(commit.get('workspaceAction'))
+    if not valid_action(action, intent):
+        return False
+    if set(commit) == {'workspaceAction'}:
+        allowed = action.get('allowed_actions')
+        return (set(action) == ACTION_FIELDS | {'action', 'allowed_actions'}
+                and intent in ('create', 'delete', 'update') and isinstance(allowed, list) and bool(allowed)
+                and all(obj(entry).get('type') == 'commit' and nonempty(entry.get('value'))
+                        and all(type(value) in (type(None), str, int, float, bool) for value in entry.values())
+                        for entry in allowed))
+    updates = commit.get('cardUpdates')
+    if (set(commit) != {'workspaceAction', 'cardUpdates'} or set(action) != ACTION_FIELDS | {'action'}
+            or intent != 'create' or not isinstance(updates, list) or len(updates) != 1):
+        return False
     update = obj(updates[0])
     data = obj(update.get('update_data'))
     trigger = obj(data.get('trigger'))
     actions = data.get('actions')
-    if (set(update) != {'item_id', 'update_data'} or update['item_id'] != action['item_id']
-            or data.get('title') != draft['name'] or not all(nonempty(trigger.get(field)) for field in
+    return (set(update) == {'item_id', 'update_data'} and update['item_id'] == action['item_id']
+            and data.get('title') == title and all(nonempty(trigger.get(field)) for field in
                 ('scheduler_type', 'scheduler_value', 'display_time', 'repeat_type'))
-            or not isinstance(actions, list) or not actions or not all(
-                nonempty(obj(entry).get('action_key')) and nonempty(entry.get('value')) for entry in actions)):
-        return None
-    return {'workspaceAction': action, 'cardUpdates': updates}
+            and isinstance(actions, list) and bool(actions)
+            and all(nonempty(obj(entry).get('action_key')) and nonempty(entry.get('value')) for entry in actions))
+
+
+def commit_data(draft):
+    workspace = draft['task']['workspace']
+    intent, title = draft['intent'], draft['name']
+    if draft['kind'] == 'hyperTask':
+        if ('action' in workspace
+                or (intent in ('create', 'update') and not any(label == '动作' and value for label, value in draft['fields']))
+                or (intent == 'delete' and re.fullmatch(r'(?:确认)?(?:删除|移除)?(?:这(?:些|个)|所选)?(?:超级)?任务(?:确认)?', title))):
+            return None
+        commit = {'workspaceAction': {**workspace, 'action': 'commit'}}
+    else:
+        if set(workspace) != {'workspaceAction', 'cardUpdates'}:
+            return None
+        commit = {'workspaceAction': workspace['workspaceAction'], 'cardUpdates': workspace['cardUpdates']}
+    return commit if valid_commit(commit, intent, title) else None
 
 
 def binding_key(app, vid, chat_id):
@@ -77,47 +90,104 @@ def binding_key(app, vid, chat_id):
     return sha256(material).hexdigest()
 
 
-@contextmanager
-def registry(path, *, create=True, timeout=5):
-    database = path.parent / '.task-drafts' / 'drafts.sqlite3'
-    connection = None
+def registry_path(path):
+    return path.parent / '.task-drafts' / 'drafts.json'
+
+
+def unique_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError('duplicate JSON key')
+    return result
+
+
+def finite_float(value):
+    number = float(value)
+    if not isfinite(number):
+        raise ValueError('invalid JSON number')
+    return number
+
+
+def drafts_by_item(records):
+    if not isinstance(records, dict):
+        raise ValueError('invalid draft records')
+    by_item = {}
+    for ref, record in records.items():
+        if not REF.fullmatch(ref) or set(obj(record)) != {'binding', 'payload'}:
+            raise ValueError('invalid draft record')
+        binding, payload = record['binding'], record['payload']
+        if not isinstance(binding, str) or not DIGEST.fullmatch(binding):
+            raise ValueError('invalid draft binding')
+        if (set(obj(payload)) != {'commit', 'query', 'intent', 'title'} or not valid_id(payload['query'])
+                or not nonempty(payload['title'])
+                or not valid_commit(obj(payload['commit']), payload['intent'], payload['title'])):
+            raise ValueError('invalid draft payload')
+        item = payload['commit']['workspaceAction']['item_id']
+        if (binding, item) in by_item:
+            raise ValueError('duplicate draft item')
+        by_item[binding, item] = ref
+    return by_item
+
+
+# All registry operations run under the caller's settings lock, including reads.
+def read_registry_locked(path):
+    file = registry_path(path)
     try:
-        if create:
-            database.parent.mkdir(mode=0o700, exist_ok=True)
-            connection = sqlite3.connect(database, timeout=timeout)
-        else:
-            if not database.is_file():
-                yield None
-                return
-            connection = sqlite3.connect(f'{database.absolute().as_uri()}?mode=rw', uri=True, timeout=timeout)
-        with connection:
-            if create:
-                connection.execute('''CREATE TABLE IF NOT EXISTS drafts (
-                    ref TEXT PRIMARY KEY, binding TEXT NOT NULL, item TEXT NOT NULL,
-                    expires REAL NOT NULL, payload TEXT, UNIQUE(binding, item))''')
-            yield connection
-    except (sqlite3.Error, OSError):
+        try:
+            stream = file.open(encoding='utf-8')
+        except FileNotFoundError:
+            if file.is_symlink() or (not file.parent.exists() and file.parent.is_symlink()):
+                raise
+            return {}, {}
+        with stream:
+            document = json.load(stream, object_pairs_hook=unique_object,
+                                 parse_float=finite_float, parse_constant=finite_float)
+        if set(obj(document)) != {'drafts'}:
+            raise ValueError('invalid draft registry')
+        records = document['drafts']
+        return records, drafts_by_item(records)
+    except (OSError, ValueError, RecursionError):
+        raise DraftError('draft_storage', '无法访问本地任务草稿。') from None
+
+
+def write_registry_locked(path, records):
+    file = registry_path(path)
+    temp = None
+    try:
+        file.parent.mkdir(mode=0o700, exist_ok=True)
+        with NamedTemporaryFile(dir=file.parent, prefix='.drafts.', delete=False,
+                                mode='w', encoding='utf-8') as stream:
+            temp = Path(stream.name)
+            json.dump({'drafts': records}, stream, ensure_ascii=False, allow_nan=False)
+            stream.write('\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        temp.replace(file)
+        temp = None
+        if os.name != 'nt':
+            directory = os.open(file.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+    except (OSError, ValueError, RecursionError):
         raise DraftError('draft_storage', '无法访问本地任务草稿。') from None
     finally:
-        if connection is not None:
-            connection.close()
+        if temp is not None:
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
-def remove_binding(path, binding):
-    with registry(path, create=False, timeout=0.25) as db:
-        if db is None:
-            return
-        deleted = db.execute('DELETE FROM drafts WHERE binding = ?', (binding,)).rowcount
-        db.commit()
-        if deleted:
-            free_pages = db.execute('PRAGMA freelist_count').fetchone()[0]
-            page_count = db.execute('PRAGMA page_count').fetchone()[0]
-            # SQLite reuses free pages. Rebuild only when enough of the file can be reclaimed.
-            if free_pages >= 64 and free_pages * 4 >= page_count:
-                db.execute('VACUUM')
+def remove_binding_locked(path, binding):
+    records, _ = read_registry_locked(path)
+    remaining = {ref: record for ref, record in records.items() if record['binding'] != binding}
+    if len(remaining) != len(records):
+        write_registry_locked(path, remaining)
 
 
-def register_drafts(path, app, vid, chat_id, frames, drafts):
+def register_drafts_locked(path, app, vid, chat_id, frames, drafts):
     if len(frames) < 3:
         return []
     query = frames[0].get('query_id')
@@ -129,38 +199,41 @@ def register_drafts(path, app, vid, chat_id, frames, drafts):
                    for frame in frames[1:-1])):
         return []
     binding = binding_key(app, vid, chat_id)
+    records, by_item = read_registry_locked(path)
+    initial_count = len(records)
     entries = []
-    with registry(path) as db:
-        for draft in drafts:
-            data = commit_data(draft)
-            if data is None:
-                continue
-            payload = {'commit': data, 'query': query, 'intent': draft['intent'], 'title': draft['name']}
-            encoded = json.dumps(payload, ensure_ascii=False)
-            if any(
-                    secret in encoded for secret in app.values() if len(secret) >= 5):
-                continue
-            item = sha256(data['workspaceAction']['item_id'].encode()).hexdigest()
+    for draft in drafts:
+        data = commit_data(draft)
+        if data is None:
+            continue
+        payload = {'commit': data, 'query': query, 'intent': draft['intent'], 'title': draft['name']}
+        encoded = json.dumps(payload, ensure_ascii=False)
+        if any(secret in encoded for secret in app.values() if len(secret) >= 5):
+            continue
+        item = data['workspaceAction']['item_id']
+        ref = by_item.get((binding, item))
+        if ref is None:
             ref = uuid4().hex
-            # Keep a placeholder for the legacy NOT NULL expires column.
-            db.execute('INSERT OR IGNORE INTO drafts (ref, binding, item, expires, payload) VALUES (?, ?, ?, 0, ?)',
-                       (ref, binding, item, encoded))
-            existing = db.execute('SELECT ref, payload FROM drafts WHERE binding = ? AND item = ?', (binding, item)).fetchone()
-            if existing and existing[1] == encoded:
-                entries.append({'ref': existing[0], 'kind': draft['kind'], 'intent': draft['intent'], 'title': draft['name']})
+            if ref in records:
+                continue
+            by_item[binding, item] = ref
+            records[ref] = {'binding': binding, 'payload': payload}
+        elif json.dumps(records[ref]['payload'], ensure_ascii=False) != encoded:
+            continue
+        entries.append({'ref': ref, 'kind': draft['kind'], 'intent': draft['intent'], 'title': draft['name']})
+    if len(records) != initial_count:
+        write_registry_locked(path, records)
     return entries
 
 
-def take_draft(path, app, vid, chat_id, ref):
+def take_draft_locked(path, app, vid, chat_id, ref):
     if REF.fullmatch(ref):
-        with registry(path, create=False) as db:
-            if db is not None:
-                binding = binding_key(app, vid, chat_id)
-                db.execute('BEGIN IMMEDIATE')
-                row = db.execute('SELECT binding, payload FROM drafts WHERE ref = ?', (ref,)).fetchone()
-                if row and row[1] is not None:
-                    if row[0] != binding:
-                        raise DraftError('draft_binding_changed', '这份草稿属于旧的登录状态或绑定，请重新获取并确认草稿。')
-                    db.execute('UPDATE drafts SET payload = NULL WHERE ref = ?', (ref,))
-                    return json.loads(row[1])
+        records, _ = read_registry_locked(path)
+        record = records.get(ref)
+        if record is not None:
+            if record['binding'] != binding_key(app, vid, chat_id):
+                raise DraftError('draft_binding_changed', '这份草稿属于旧的登录状态或绑定，请重新获取并确认草稿。')
+            del records[ref]
+            write_registry_locked(path, records)
+            return record['payload']
     raise DraftError('draft_unavailable', '找不到这份可操作的草稿，或草稿已处理。')

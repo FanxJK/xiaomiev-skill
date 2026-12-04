@@ -16,7 +16,8 @@ from typing import Any
 from assistant_cards import render_card
 from parking_photos import extract_parking_card, parking_reply
 from service_renewal import MOBILE_HOST, RENEWAL_FIELDS, RenewalError, exchange_session, valid_cookie
-from task_drafts import DraftError, binding_key, commit_body, register_drafts, remove_binding, take_draft, valid_id
+from task_drafts import (DraftError, binding_key, commit_body, register_drafts_locked, remove_binding_locked,
+                         take_draft_locked, valid_id)
 
 
 CHAT_HOST = 'chat.iccc.xiaomiev.com'
@@ -158,7 +159,7 @@ def save_settings(path, settings, updates, new_binding):
                 previous_binding = settings.draft_binding
                 if previous_binding != new_binding:
                     try:
-                        remove_binding(path, previous_binding)
+                        remove_binding_locked(path, previous_binding)
                     except DraftError:
                         # The configuration has already been replaced successfully.
                         pass
@@ -489,7 +490,7 @@ def chat(app, vid, chat_id, message, path=None):
                             if path:
                                 with current_draft_binding(path, app, vid, chat_id) as current:
                                     if current:
-                                        registered = register_drafts(path, app, vid, chat_id, frames, drafts)
+                                        registered = register_drafts_locked(path, app, vid, chat_id, frames, drafts)
                             if registered:
                                 result['taskDrafts'] = registered
                             if len(registered) != len(drafts):
@@ -507,7 +508,7 @@ def task_action(path, app, vid, chat_id, operation, ref):
     with current_draft_binding(path, app, vid, chat_id) as current:
         if not current:
             raise DraftError('draft_binding_changed', '这份草稿属于旧的登录状态或绑定，请重新获取并确认草稿。')
-        draft = take_draft(path, app, vid, chat_id, ref)
+        draft = take_draft_locked(path, app, vid, chat_id, ref)
     if operation == 'cancel':
         return {'text': '已放弃本次确认。', 'appOnlyContent': False}
     body = commit_body(draft, vid, chat_id)
@@ -550,7 +551,7 @@ def task_action(path, app, vid, chat_id, operation, ref):
                 and receipt.get('action') == 'commit' and done.get('done', True) is True):
             status = receipt.get('execution_status')
             if status == 'success' and done.get('status') == 'success':
-                label = {'delete': '已删除', 'create': '已创建'}[draft['intent']]
+                label = {'delete': '已删除', 'create': '已创建', 'update': '已修改'}[draft['intent']]
                 return {'text': f'{label}「{draft["title"]}」。', 'appOnlyContent': False}
             if status in ('failed', 'failure', 'rejected', 'canceled', 'cancelled'):
                 raise CliError('task_rejected', '小米未完成这项任务操作。')
