@@ -1,10 +1,10 @@
 # xiaomiev-skill
 
-通过此 Skill 与小米汽车 App 的车辆助手对话，原样转发消息并展示回复。运行需要 Python 3.11 或更高版本。停车照片取图需要 `pycryptodome`。
+通过此 Skill 与小米汽车 App 的车辆助手对话，原样转发消息并展示回复。运行需要 Python 3.11 或更高版本。
 
 ## 为什么使用车辆助手
 
-车辆休眠时，主动刷新车端状态可能唤醒车辆。频繁唤醒会增加停车耗电，影响续航。因此，日常问题由小米的云端车辆助手处理。只有绑定车辆和查询基础资料时，Skill 会直接调用小米服务接口。
+车辆休眠时，主动刷新车端状态可能唤醒车辆。频繁唤醒会增加停车耗电，影响续航。因此，日常问题由小米的云端车辆助手处理。Skill 会从账号的车辆列表核对当前可用车辆。
 
 ## 安装
 
@@ -18,7 +18,7 @@ npx skills add FanxJK/xiaomiev-skill --skill xiaomiev-skill
 
 1. **取凭据**。从本人已登录的小米汽车 App 抓包，找到 `https://account.xiaomi.com/pass/serviceLogin` 中带 `sid=iccc_app_api` 的请求。从同一条请求的 `Cookie` 取 `passToken`、`userId` 和 `deviceId`。
 2. **填写 `.env`**。将仓库的 [`.env.example`](.env.example) 复制到 `SKILL.md` 所在目录，命名为 `.env`，填入三项凭据。
-3. **绑定车辆**。在 `SKILL.md` 所在目录运行 `python3 scripts/xiaomiev.py bind`。单车自动绑定，多车按序号选择。绑定成功后，信息写回 `.env`。
+3. **绑定车辆**。在 `SKILL.md` 所在目录运行 `python3 scripts/xiaomiev.py bind`。本人车辆和小米汽车 App 已授权给当前账号的车辆均可绑定。单车自动绑定，多车可在交互终端按序号选择，或用 `bind --car "车辆名"` 指定。绑定成功后，默认车辆写回 `.env`。
 
 绑定后，车辆服务令牌失效时会尝试自动续期，并保留原车辆和助手会话。
 
@@ -35,21 +35,18 @@ npx skills add FanxJK/xiaomiev-skill --skill xiaomiev-skill
 
 ## 对话和查询
 
-以下命令在仓库根目录运行。在已安装的技能目录中，将脚本路径替换为 `scripts/xiaomiev.py`。
+在 `SKILL.md` 所在目录运行。
 
 ```sh
-python3 skills/xiaomiev-skill/scripts/xiaomiev.py chat "查看我的计划任务列表"
-python3 skills/xiaomiev-skill/scripts/xiaomiev.py chat "查看我的超级任务" --json
-python3 skills/xiaomiev-skill/scripts/xiaomiev.py chat "规划从北京南站到国家体育场的驾车路线"
-python3 skills/xiaomiev-skill/scripts/xiaomiev.py chat "查一下北京朝阳区奥林匹克公园附近的充电站"
-python3 skills/xiaomiev-skill/scripts/xiaomiev.py chat "发我最近一次的停车照片" --json
-python3 skills/xiaomiev-skill/scripts/xiaomiev.py profile
-python3 skills/xiaomiev-skill/scripts/xiaomiev.py profile --details
+python3 scripts/xiaomiev.py vehicles --json
+python3 scripts/xiaomiev.py profile --details
+python3 scripts/xiaomiev.py chat "查看我的超级任务" --car "车辆名" --json
 ```
 
-- `profile` 查看基础资料和累计里程，`profile --details` 查看完整车辆资料。加 `--json` 可输出 JSON。
-- 收到任务草稿后，用 `task confirm <ref> --json` 确认，或用 `task cancel <ref> --json` 放弃。
-- 取停车照片需要 `pycryptodome`，文件路径见 JSON 的 `photos[].path`。
+- `vehicles` 列出本人车辆和授权车辆。查询或对话默认用绑定车辆，也可用 `--car` 按车名、车型、车牌或 `vid` 临时选车。匹配到多辆时，用完整车牌或 `vid`。
+- `profile` 查基础资料和累计里程，`--details` 查完整资料，`--json` 输出 JSON。
+- 用 `task confirm <ref>` 确认草稿，或用 `task cancel <ref>` 放弃。重绑或续期后，重新获取并确认草稿。
+- 解密停车照片需要 `pycryptodome`，照片路径见 JSON 的 `photos[].path`。
 
 ## 许可证
 

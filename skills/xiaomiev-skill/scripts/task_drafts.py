@@ -28,6 +28,10 @@ def valid_id(value):
     return isinstance(value, str) and bool(ID.fullmatch(value))
 
 
+def valid_vid(value):
+    return isinstance(value, str) and bool(re.fullmatch(r'[^\s\x00-\x1f\x7f]{1,256}', value))
+
+
 def nonempty(value):
     return isinstance(value, str) and bool(value.strip())
 
@@ -113,19 +117,25 @@ def drafts_by_item(records):
         raise ValueError('invalid draft records')
     by_item = {}
     for ref, record in records.items():
-        if not REF.fullmatch(ref) or set(obj(record)) != {'binding', 'payload'}:
+        if not REF.fullmatch(ref) or set(obj(record)) not in ({'binding', 'payload'}, {'binding', 'payload', 'target'}):
             raise ValueError('invalid draft record')
         binding, payload = record['binding'], record['payload']
         if not isinstance(binding, str) or not DIGEST.fullmatch(binding):
             raise ValueError('invalid draft binding')
+        target = obj(record.get('target'))
+        if 'target' in record and (set(target) != {'vid', 'chatId', 'binding'}
+                                   or not valid_vid(target['vid']) or not valid_vid(target['chatId'])
+                                   or not isinstance(target['binding'], str) or not DIGEST.fullmatch(target['binding'])):
+            raise ValueError('invalid draft target')
         if (set(obj(payload)) != {'commit', 'query', 'intent', 'title'} or not valid_id(payload['query'])
                 or not nonempty(payload['title'])
                 or not valid_commit(obj(payload['commit']), payload['intent'], payload['title'])):
             raise ValueError('invalid draft payload')
         item = payload['commit']['workspaceAction']['item_id']
-        if (binding, item) in by_item:
+        key = binding, target.get('vid'), target.get('chatId'), item
+        if key in by_item:
             raise ValueError('duplicate draft item')
-        by_item[binding, item] = ref
+        by_item[key] = ref
     return by_item
 
 
@@ -187,7 +197,7 @@ def remove_binding_locked(path, binding):
         write_registry_locked(path, remaining)
 
 
-def register_drafts_locked(path, app, vid, chat_id, frames, drafts):
+def register_drafts_locked(path, app, vid, chat_id, frames, drafts, *, default_binding=None):
     if len(frames) < 3:
         return []
     query = frames[0].get('query_id')
@@ -198,7 +208,9 @@ def register_drafts_locked(path, app, vid, chat_id, frames, drafts):
             or any(frame.get('type') not in PREVIEW_STAGES | {'agent_response'} or frame.get('query_id') not in (None, query)
                    for frame in frames[1:-1])):
         return []
-    binding = binding_key(app, vid, chat_id)
+    session_binding = binding_key(app, vid, chat_id)
+    binding = default_binding or session_binding
+    target = {'vid': vid, 'chatId': chat_id, 'binding': session_binding} if default_binding else {}
     records, by_item = read_registry_locked(path)
     initial_count = len(records)
     entries = []
@@ -211,13 +223,17 @@ def register_drafts_locked(path, app, vid, chat_id, frames, drafts):
         if any(secret in encoded for secret in app.values() if len(secret) >= 5):
             continue
         item = data['workspaceAction']['item_id']
-        ref = by_item.get((binding, item))
+        key = binding, target.get('vid'), target.get('chatId'), item
+        ref = by_item.get(key)
         if ref is None:
             ref = uuid4().hex
             if ref in records:
                 continue
-            by_item[binding, item] = ref
-            records[ref] = {'binding': binding, 'payload': payload}
+            by_item[key] = ref
+            record = {'binding': binding, 'payload': payload}
+            if target:
+                record['target'] = target
+            records[ref] = record
         elif json.dumps(records[ref]['payload'], ensure_ascii=False) != encoded:
             continue
         entries.append({'ref': ref, 'kind': draft['kind'], 'intent': draft['intent'], 'title': draft['name']})
@@ -226,14 +242,12 @@ def register_drafts_locked(path, app, vid, chat_id, frames, drafts):
     return entries
 
 
-def take_draft_locked(path, app, vid, chat_id, ref):
+def find_draft_locked(path, binding, ref):
     if REF.fullmatch(ref):
         records, _ = read_registry_locked(path)
         record = records.get(ref)
         if record is not None:
-            if record['binding'] != binding_key(app, vid, chat_id):
+            if record['binding'] != binding:
                 raise DraftError('draft_binding_changed', '这份草稿属于旧的登录状态或绑定，请重新获取并确认草稿。')
-            del records[ref]
-            write_registry_locked(path, records)
-            return record['payload']
+            return records, record
     raise DraftError('draft_unavailable', '找不到这份可操作的草稿，或草稿已处理。')
