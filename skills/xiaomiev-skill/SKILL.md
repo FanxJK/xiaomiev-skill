@@ -15,9 +15,9 @@ license: MIT
 
 ## 查询与对话
 
-- 运行 `python3 <脚本路径> vehicles --json` 查看账号的本人车辆和授权车辆，`isDefault` 标出绑定的默认车辆。
-- `profile` 与 `chat` 默认使用绑定车辆。用户明确指定车辆时，附上 `--car "车辆名"`，将选择参数与消息原文分别传入。`--car` 支持车型、车辆昵称、车牌或 `vid`，完整匹配优先。遇到 `vehicle_ambiguous`，列出候选车辆并请用户选择，再用完整车牌或 `vid` 指定。遇到 `vehicle_not_found` 或 `vehicle_not_available`，查看可用车辆并说明目标车辆当前不可用。
-- 查询车辆基础资料时运行 `python3 <脚本路径> profile --json`，展示返回的车辆资料。累计里程的单位为公里。
+- 运行 `python3 <脚本路径> vehicles --json` 查看账号的本人车辆和授权车辆，`isDefault` 标出绑定的默认车辆。展示候选时可使用车辆名、车型、车牌和可用的 `vin`。
+- `profile` 与 `chat` 默认使用绑定车辆。用户明确指定车辆时，附上 `--car "车辆名"`，将选择参数与消息原文分别传入。`--car` 忽略大小写，优先完整匹配车辆名、车型、车牌或 VIN。无完整匹配时，片段必须唯一匹配一辆车。遇到 `vehicle_ambiguous`，列出候选车辆并请用户选择，再用完整车辆名或 VIN 指定。遇到 `vehicle_not_found` 或 `vehicle_not_available`，查看可用车辆并说明目标车辆当前不可用。
+- 查询车辆基础资料时运行 `python3 <脚本路径> profile --json`，展示返回的车辆资料。
 - 用户明确查询详细资料时，运行 `python3 <脚本路径> profile --details --json`，从 `vehicleDetails` 中按用户所问原样展示，保留上游的字段值、单位及空值。
 - 除下述计划任务修改流程外，其他小米汽车请求使用 `python3 <脚本路径> chat "消息" --json`。将用户本轮原话作为一个位置参数传入，保留字词和换行。通过 shell 调用时，将消息安全引用为一个参数。展示 `text`，保留地图链接和任务卡片详情。若回复有缺项，说明具体缺少的内容或未确认的操作结果。
 - 停车照片在 `photos` 中按上游顺序返回，每项包含视角标签 `label`、本地路径 `path` 和 MIME 类型 `mimeType`。下载和解密需要 `pycryptodome`。
@@ -33,7 +33,7 @@ license: MIT
 
 ### 修改计划任务
 
-小米车辆助手通过删除旧任务并新建任务来实现修改。查询、生成草稿、删除和回查使用 `chat`。用户选定车辆后，各步骤都用该车的完整 `vid` 作为 `--car`。
+小米车辆助手通过删除旧任务并新建任务来实现修改。查询、生成草稿、删除和回查使用 `chat`。用户选定车辆后，各步骤都用已核实的完整 VIN 作为 `--car`。若无法取得 VIN，使用能唯一识别同一辆车的车辆名或车牌。有歧义时先请用户明确车辆，再继续操作。
 
 1. 按完整名称查询原任务，保留用户未要求修改的名称、时间、重复规则和动作。目标不唯一或信息不全时，先补齐。
 2. 用新配置生成新建草稿并核对内容。向用户说明将先删除旧任务，再按草稿新建，等待用户本人一次确认整个修改。
@@ -44,7 +44,7 @@ license: MIT
 
 请用户在 `SKILL.md` 所在目录的 `.env` 中按 `字段=值` 逐行填写 `passToken`、`userId` 和 `deviceId`。三项取自本人小米汽车 App 发往 `https://account.xiaomi.com/pass/serviceLogin` 且查询参数含 `sid=iccc_app_api` 的同一条请求的 `Cookie`。
 
-运行 `python3 <脚本路径> bind` 绑定车辆，成功后将绑定信息写回 `.env`。多辆车时可用 `bind --car "车辆名"` 指定默认车辆。明确的服务鉴权失败会触发一次自动续期。用户要求手动续期时运行 `python3 <脚本路径> renew --json`。
+运行 `python3 <脚本路径> bind` 绑定车辆，成功后将绑定信息写回 `.env`。多辆车时可用 `bind --car "车辆名"` 或 `bind --car "完整 VIN"` 指定默认车辆，匹配规则与查询及对话相同。明确的服务鉴权失败会触发一次自动续期。用户要求手动续期时运行 `python3 <脚本路径> renew --json`。
 
 - `not_bound` 或 `session_missing`：配置完成后运行 `python3 <脚本路径> bind`。
 - `reauthorization_required`：请用户在本机 `.env` 更新三项凭据。

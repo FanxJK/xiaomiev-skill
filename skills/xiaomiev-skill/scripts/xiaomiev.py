@@ -28,7 +28,7 @@ ODOMETER = '13.2.1'
 CREDENTIALS = ('serviceToken', 'cUserId', 'mobileid')
 LABELS = {'name': '车辆昵称', 'model': '型号', 'carPlate': '车牌',
           'otaVersion': 'OTA 版本', 'version': '车机完整版本',
-          'ownerNickname': '车主昵称', 'mileageKm': '累计里程（公里）'}
+          'ownerNickname': '车主昵称', 'mileageKm': '累计里程（公里）', 'vin': 'VIN'}
 AUTH_MESSAGE = '小米拒绝了当前 serviceToken。请在本机更新已授权的凭据。'
 FORBIDDEN_MESSAGE = '小米拒绝了这项请求的访问权限（403）。'
 RENEWED_MESSAGE = '已续期并保留现有车辆和助手会话设置。旧任务草稿已失效，请重新获取并确认草稿。'
@@ -261,12 +261,12 @@ def vehicles(app):
 def resolve_car(cars, hint):
     selector = hint.strip().casefold()
     if not selector:
-        raise CliError('vehicle_not_found', '请提供有效的车型、车辆昵称、车牌或 vid。')
+        raise CliError('vehicle_not_found', '请提供有效的车辆名、车型、车牌或 VIN。')
     exact, partial = [], []
     for vid, car in cars.items():
-        labels = [vid, car.get('carName'), car.get('carModel'), car.get('carPlate')]
+        labels = [car.get('carName'), car.get('carModel'), car.get('carPlate'), vehicle_vin(car)]
         labels = [label.strip().casefold() for label in labels if isinstance(label, str)]
-        if selector in labels:
+        if selector == vid.strip().casefold() or selector in labels:
             exact.append(vid)
         elif any(selector in label for label in labels):
             partial.append(vid)
@@ -274,7 +274,7 @@ def resolve_car(cars, hint):
     if len(matches) == 1:
         return matches[0]
     if matches:
-        raise CliError('vehicle_ambiguous', '有多辆车符合条件，请用 vehicles 查看并提供完整车牌或 vid。')
+        raise CliError('vehicle_ambiguous', '有多辆车符合条件，请用 vehicles 查看候选车辆，再提供完整车辆名或 VIN。')
     raise CliError('vehicle_not_found', '当前账号的车辆列表中没有匹配的车辆，请用 vehicles 查看可用车辆。')
 
 
@@ -302,14 +302,16 @@ def select_car(cars, previous):
     if len(cars) == 1:
         return next(iter(cars))
     if not sys.stdin.isatty():
-        raise CliError('vehicle_selection', '该账号有多辆车，请用 bind --car 指定，或在本地交互终端选择。')
+        raise CliError('vehicle_selection', '该账号有多辆车，请用 bind --car 按车辆名、车型、车牌或 VIN 指定，或在本地交互终端选择。')
     options = list(cars)
     default = options.index(previous) + 1 if previous in cars else None
     for number, (vid, car) in enumerate(cars.items(), 1):
         fields = display_fields(car)
-        label = ' · '.join(dict.fromkeys(str(fields[key]) for key in ('name', 'model', 'carPlate') if key in fields))
+        if vin := vehicle_vin(car):
+            fields['vin'] = vin
+        label = ' · '.join(dict.fromkeys(str(fields[key]) for key in ('name', 'model', 'carPlate', 'vin') if key in fields))
         suffix = '（当前绑定）' if number == default else ''
-        print(f'{number}. {label or "车辆"} · {vid}{suffix}', file=sys.stderr)
+        print(f'{number}. {label or "车辆"}{suffix}', file=sys.stderr)
     prompt = f'选择车辆序号，按 Enter 保留 {default}：' if default else '选择车辆序号，按 Enter 取消：'
     while True:
         print(prompt, end=' ', file=sys.stderr, flush=True)
@@ -357,6 +359,23 @@ def renew_settings(path, settings, *, selected_vid=None, hint=None, discovery=Fa
     return candidate, cars
 
 
+def vehicle_vin(car):
+    vin = car.get('vin')
+    if isinstance(vin, str) and vin:
+        return vin
+    encoded = car.get('encodeVin')
+    if not isinstance(encoded, str):
+        return None
+    try:
+        decoded = b64decode(encoded, validate=True)
+        vin = decoded.decode('ascii')
+    except ValueError:
+        return None
+    if re.fullmatch(r'[A-HJ-NPR-Z0-9]{17}', vin) and b64encode(decoded).decode('ascii') == encoded:
+        return vin
+    return None
+
+
 def profile(app, vid, *, details=False, car=None):
     if car is None:
         car = available_car(vehicles(app), vid)
@@ -375,6 +394,8 @@ def profile(app, vid, *, details=False, car=None):
                 if len(owners) == 1 and isinstance(owners[0], dict):
                     owner = owners[0]
     fields: dict[str, Any] = display_fields(car, owner)
+    if vin := vehicle_vin(car):
+        fields['vin'] = vin
     if details:
         fields['vehicleDetails'] = car
     if 'mobileid' in app:
@@ -662,8 +683,13 @@ def read_message(message=None):
 
 
 def describe_vehicles(cars, default):
-    return {'vehicles': [{'vid': vid, **display_fields(car), 'isDefault': vid == default}
-                         for vid, car in cars.items()]}
+    entries = []
+    for vid, car in cars.items():
+        entry = {'vid': vid, **display_fields(car), 'isDefault': vid == default}
+        if vin := vehicle_vin(car):
+            entry['vin'] = vin
+        entries.append(entry)
+    return {'vehicles': entries}
 
 
 def run_bound(path, settings, args):
@@ -740,8 +766,9 @@ def run_bound(path, settings, args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description='小米车辆助手对话和基础车辆资料。')
     sub = parser.add_subparsers(dest='command', required=True)
+    car_help = '按车辆名、车型、车牌或 VIN 选车，完整匹配优先，其次按片段唯一匹配'
     bind_command = sub.add_parser('bind', help='读取技能目录的 .env 并绑定车辆')
-    bind_command.add_argument('--car', help='按车型、车辆昵称、车牌或 vid 指定默认车辆')
+    bind_command.add_argument('--car', help=car_help)
     for name, description in [('vehicles', '列出当前账号的本人车辆和授权车辆'),
                               ('profile', '查询基础车辆资料'),
                               ('renew', '续期登录状态并保留原绑定'),
@@ -749,7 +776,7 @@ def main(argv=None):
         command = sub.add_parser(name, help=description)
         command.add_argument('--json', action='store_true', help='输出 JSON')
         if name in ('profile', 'chat'):
-            command.add_argument('--car', help='按车型、车辆昵称、车牌或 vid 指定本次使用的车辆')
+            command.add_argument('--car', help=car_help)
         if name == 'profile':
             command.add_argument('--details', action='store_true', help='一并显示所选车辆的详细字段')
         elif name == 'chat':
@@ -770,7 +797,8 @@ def main(argv=None):
             print(json.dumps(fields, ensure_ascii=False))
         elif args.command in ('chat', 'task'):
             if vehicle := fields.get('vehicle'):
-                print(f'车辆 {vehicle.get("carPlate") or vehicle.get("name") or vehicle["vid"]}')
+                label = vehicle.get('carPlate') or vehicle.get('name') or vehicle.get('model')
+                print(f'车辆 {label}' if label else '车辆')
             if fields['text']:
                 print(fields['text'])
             if fields['appOnlyContent']:
@@ -783,9 +811,9 @@ def main(argv=None):
             if not fields['vehicles']:
                 print('当前账号没有可用车辆。')
             for vehicle in fields['vehicles']:
-                label = ' · '.join(str(vehicle[key]) for key in ('name', 'model', 'carPlate', 'vid') if key in vehicle)
+                label = ' · '.join(str(vehicle[key]) for key in ('name', 'model', 'carPlate', 'vin') if key in vehicle)
                 suffix = '（默认车辆）' if vehicle['isDefault'] else ''
-                print(f'{label}{suffix}')
+                print(f'{label or "车辆"}{suffix}')
             if 'sessionNotice' in fields:
                 print(fields['sessionNotice'])
         else:
