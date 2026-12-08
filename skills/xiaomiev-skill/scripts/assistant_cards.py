@@ -2,14 +2,14 @@
 
 import math
 import re
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 LAYOUTS = {'Container', 'Column', 'Row', 'Card', 'Section', 'List', 'ListItem'}
 MAP_NODES = LAYOUTS | {'Text', 'Paragraph', 'Label', 'Heading', 'Spacer', 'Divider', 'Icon', 'Map'}
 TASK_BUTTONS = {'hyperTask': 'submit_hyper_task_approval', 'scheduledTask': 'scheduled_task_confirm'}
 TASK_LABELS = {'hyperTask': '超级任务', 'scheduledTask': '计划任务'}
 DRAFT_LABELS = {'delete': '删除预览', 'update': '修改草稿'}
-ROUTE_SUMMARY = '车辆助手返回了路线卡片，当前聊天无法显示卡片中的实时路况。'
+MAP_QUERY = {'src': 'xiaomiev-skill', 'callnative': '0'}
 DISPLAY_FIELDS = {'content_text', 'text', 'title', 'subtitle', 'description', 'label', 'displayValue'}
 VEHICLE_CONTROL = 'vehicle_control'
 VEHICLE_CONTROL_BUTTON = 'vehicle_control_confirm'
@@ -93,32 +93,49 @@ def point(value):
     return ','.join(numbers)
 
 
-def map_link(props, state, credentials):
-    data = obj(resolve(props.get('data'), state, fields={'map_data'}))
+def named_route_point(position, poi, credentials):
+    name = paragraph(obj(poi).get('name'), credentials).strip()
+    # Amap splits on commas and can forward +, & and # unescaped in its desktop redirect.
+    if name and name.isprintable() and name not in credentials and not any(c in ',+&#' for c in name):
+        return f'{position},{name}'
+    return position
+
+
+def route_link(data, credentials):
+    pois = rows(data.get('pois'))
+    if len(pois) not in (2, 3):
+        return None
+    label = obj(pois[0]).get('label')
+    if (label is not None and not isinstance(label, str)
+            or any(obj(poi).get('label') != label for poi in pois)):
+        return None
+    positions = [point(poi) for poi in pois]
+    if not all(positions) or '0,0' in positions or (len(positions) == 2 and positions[0] == positions[-1]):
+        return None
+    points = [named_route_point(position, poi, credentials) for position, poi in zip(positions, pois)]
+    query = {'from': points[0], 'to': points[-1]}
+    if len(points) == 3:
+        query['via'] = points[1]
+    query.update({'mode': 'car', **MAP_QUERY})
+    link = '[在高德地图查看路线](https://uri.amap.com/navigation?' + urlencode(query, quote_via=quote) + ')'
+    return tuple(positions), link
+
+
+def marker_link(data, credentials):
     pois = rows(data.get('pois'))
     positions = [point(poi) for poi in pois]
     if not positions or not all(positions):
         return None
-    common = {'src': 'xiaomiev-skill', 'callnative': '0'}
-    if props.get('type') in (None, 'route') and data.get('type') == 'map_route' and len(pois) > 1:
-        label = obj(pois[0]).get('label')
-        if (label is not None and not isinstance(label, str) or any(obj(p).get('label') != label for p in pois)
-                or positions[0] == positions[-1] or '0,0' in (positions[0], positions[-1])):
-            return ROUTE_SUMMARY
-        query = urlencode({'from': positions[0], 'to': positions[-1], 'mode': 'car', **common})
-        return '[在高德地图查看路线](https://uri.amap.com/navigation?' + query + ')'
-    if props.get('type') == 'marker' and data.get('type') == 'map_pois':
-        markers = []
-        for position, poi in zip(positions, pois):
-            name = obj(poi).get('name', obj(poi).get('label'))
-            if (not isinstance(name, str) or not display(name, credentials) or position == '0,0'
-                    or any(c in ',|' for c in name)):
-                return None
-            markers.append(f'{position},{name.strip()}')
-        query = urlencode({'markers': '|'.join(markers[:10]), **common})
-        link = '[在高德地图查看](https://uri.amap.com/marker?' + query + ')'
-        return link + ('\n\n地图仅展示前 10 个地点。' if len(markers) > 10 else '')
-    return None
+    markers = []
+    for position, poi in zip(positions, pois):
+        name = obj(poi).get('name', obj(poi).get('label'))
+        if (not isinstance(name, str) or not display(name, credentials) or position == '0,0'
+                or any(c in ',|' for c in name)):
+            return None
+        markers.append(f'{position},{name.strip()}')
+    query = urlencode({'markers': '|'.join(markers[:10]), **MAP_QUERY})
+    link = '[在高德地图查看](https://uri.amap.com/marker?' + query + ')'
+    return link + ('\n\n地图仅展示前 10 个地点。' if len(markers) > 10 else '')
 
 
 def paragraph(value, credentials):
@@ -145,23 +162,34 @@ def map_card(reply, nodes, state, credentials):
     if not all(node['type'] in MAP_NODES for node in nodes):
         return ''
     links = []
+    routes = {}
     parts = []
 
     for node in nodes:
         props = obj(node.get('props'))
         if node['type'] == 'Map':
-            link = map_link(props, state, credentials)
-            if not link:
+            data = obj(resolve(props.get('data'), state, fields={'map_data'}))
+            if props.get('type') in (None, 'route') and data.get('type') == 'map_route':
+                route_key, link = route_link(data, credentials) or (None, None)
+                if route_key in routes:
+                    continue
+                routes[route_key] = link
+            elif props.get('type') == 'marker' and data.get('type') == 'map_pois':
+                link = marker_link(data, credentials)
+                if not link:
+                    return ''
+            else:
                 return ''
             links.append(link)
         elif node['type'] == 'Paragraph':
             parts.append(paragraph_text(node, state, credentials))
     if not links:
         return ''
-    routes = {link for link in links if '/navigation?' in link or link == ROUTE_SUMMARY}
     if len(routes) > 1:
-        links = [link for link in links if link not in routes] + [ROUTE_SUMMARY]
-    intro = paragraph(reply.get('text'), credentials) if not any(parts) or any('/marker?' in link for link in links) else ''
+        links = [link for link in links if link not in routes.values()]
+    intro = paragraph(reply.get('text'), credentials)
+    if routes and intro:
+        parts = [part for part in parts if part not in intro]
     return '\n\n'.join(dict.fromkeys(part for part in [intro, *parts, *links] if part))
 
 
