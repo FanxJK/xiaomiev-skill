@@ -11,6 +11,8 @@ TASK_LABELS = {'hyperTask': '超级任务', 'scheduledTask': '计划任务'}
 DRAFT_LABELS = {'delete': '删除预览', 'update': '修改草稿'}
 ROUTE_SUMMARY = '车辆助手返回了路线卡片，当前聊天无法显示卡片中的实时路况。'
 DISPLAY_FIELDS = {'content_text', 'text', 'title', 'subtitle', 'description', 'label', 'displayValue'}
+VEHICLE_CONTROL = 'vehicle_control'
+VEHICLE_CONTROL_BUTTON = 'vehicle_control_confirm'
 
 
 def obj(value):
@@ -51,7 +53,7 @@ def resolve(value, state, item=None, fields=None):
 
 def walk(spec):
     elements = obj(spec.get('elements'))
-    pending = [(spec.get('root'), frozenset())]
+    pending = [(spec.get('root'), ())]
     seen = set()
     while pending:
         key, ancestors = pending.pop()
@@ -66,8 +68,16 @@ def walk(spec):
         seen.add(key)
         if node.get('visible') is False:
             continue
-        yield node
-        pending.extend((child, ancestors | {key}) for child in reversed(children))
+        yield node, tuple(elements[parent] for parent in ancestors)
+        pending.extend((child, (*ancestors, key)) for child in reversed(children))
+
+
+def is_visible(node, state, item=None):
+    visible = node.get('visible', True)
+    if isinstance(visible, dict) and 'eq' in visible:
+        actual = resolve({key: value for key, value in visible.items() if key != 'eq'}, state, item)
+        return type(actual) is type(visible['eq']) and actual == visible['eq']
+    return visible is True
 
 
 def point(value):
@@ -234,6 +244,55 @@ def format_fields(fields):
     return '\n'.join(f'- {label}：' + ' '.join(value.splitlines()) for label, value in fields if value)
 
 
+def vehicle_control_cards(tree, state, credentials):
+    drafts = {}
+    pending_states = set()
+    for node, parents in tree:
+        press = obj(obj(node.get('on')).get('press'))
+        if node['type'] != 'Button' or press.get('action') != VEHICLE_CONTROL_BUTTON:
+            continue
+        if obj(node.get('props')).get('disabled', False) is not False or not all(
+                is_visible(part, state) for part in (*parents, node)):
+            continue
+        repeats = [obj(part.get('repeat')).get('statePath') for part in (*parents, node) if part.get('repeat')]
+        if (len(repeats) != 1 or not isinstance(repeats[0], str)
+                or not re.fullmatch(r'/[A-Za-z0-9_-]{1,64}/allowed_actions', repeats[0])
+                or obj(press.get('params')).get('item') != {'$item': ''}):
+            return []
+        slot = repeats[0].split('/')[1]
+        if slot in drafts:
+            return []
+        scope = obj(state.get(slot))
+        approvals = [entry for entry in map(obj, rows(scope.get('allowed_actions'))) if entry.get('type') == 'approve']
+        resolution = obj(scope.get('interactionResolution'))
+        pending_state = resolution.get('pending_state_ref')
+        updates = rows(scope.get('cardUpdates'))
+        if (len(approvals) != 1 or 'action' in resolution or not updates
+                or not isinstance(pending_state, str) or pending_state in pending_states):
+            return []
+        pending_states.add(pending_state)
+        form_rows = rows(obj(scope.get('form_state')).get('rows'))
+        controls = [obj(control) for update in updates
+                    for control in rows(obj(obj(update).get('update_data')).get('controls'))]
+        if not form_rows or len(form_rows) != len(controls):
+            return []
+        secrets = {*credentials, *(value for value in resolution.values() if isinstance(value, str))}
+        fields = []
+        for row, control in zip(map(obj, form_rows), controls):
+            value = row.get('value')
+            label = display(row.get('title'), secrets)
+            description = display(row.get('valueDescription'), secrets) or display(row.get('displayValue'), secrets)
+            if (not label or not description or type(value) is not type(control.get('value'))
+                    or value != control.get('value')):
+                return []
+            fields.append((' '.join(label.splitlines()), ' '.join(description.splitlines())))
+        commit = {'content_blocks': [{'type': 'text', 'text': approvals[0].get('value')}],
+                  'interactionResolution': {**resolution, 'action': 'approve'}, 'cardUpdates': updates}
+        drafts[slot] = {'kind': VEHICLE_CONTROL, 'intent': 'approve', 'name': '车辆操作',
+                        'fields': fields, 'commit': commit}
+    return list(drafts.values())
+
+
 def task_card(spec, nodes, state, credentials):
     def clean(value):
         return display(value, credentials)
@@ -259,11 +318,7 @@ def task_card(spec, nodes, state, credentials):
             return
         scopes = rows(at_path(state, path[1:])) if isinstance(path, str) and repeat else [item]
         for scope in scopes:
-            visible = node.get('visible', True)
-            if isinstance(visible, dict) and 'eq' in visible:
-                actual = resolve({key: value for key, value in visible.items() if key != 'eq'}, state, scope)
-                visible = type(actual) is type(visible['eq']) and actual == visible['eq']
-            if visible is not True:
+            if not is_visible(node, state, scope):
                 continue
             press = obj(node.get('on')).get('press')
             actions = [obj(action).get('action') for action in (press if isinstance(press, list) else [press])]
@@ -324,9 +379,13 @@ def render_card(reply, credentials):
     if not spec:
         return '', []
     try:
-        nodes = list(walk(spec))
+        tree = list(walk(spec))
+        nodes = [node for node, _ in tree]
         if any(node['type'] == 'Map' for node in nodes):
             return map_card(reply, nodes, state, credentials), []
+        if drafts := vehicle_control_cards(tree, state, credentials):
+            parts = [format_fields(draft['fields']) for draft in drafts]
+            return '\n\n'.join(['**车辆操作（待确认）**', *parts]), drafts
         text, drafts = task_card(spec, nodes, state, credentials)
         return text or text_card(nodes, state, credentials), drafts
     except (KeyError, ValueError, TypeError, RecursionError):

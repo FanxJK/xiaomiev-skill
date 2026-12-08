@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 from base64 import b64decode, b64encode
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from http.client import HTTPSConnection, HTTPException
 from io import StringIO
@@ -13,11 +13,12 @@ import sys
 from tempfile import NamedTemporaryFile
 from typing import Any
 
-from assistant_cards import render_card
+from assistant_cards import VEHICLE_CONTROL, render_card
 from parking_photos import extract_parking_card, parking_reply
 from service_renewal import MOBILE_HOST, RENEWAL_FIELDS, RenewalError, exchange_session, valid_cookie
-from task_drafts import (DraftError, binding_key, commit_body, find_draft_locked, register_drafts_locked,
-                         remove_binding_locked, valid_id, valid_vid, write_registry_locked)
+from task_drafts import (PREVIEW_STAGES, RESOLUTION_FIELDS, DraftError, binding_key, commit_body,
+                         consume_draft_locked, find_draft_locked, register_drafts_locked,
+                         remove_binding_locked, valid_id, valid_vid)
 
 
 CHAT_HOST = 'chat.iccc.xiaomiev.com'
@@ -31,9 +32,10 @@ LABELS = {'name': '车辆昵称', 'model': '型号', 'carPlate': '车牌',
           'ownerNickname': '车主昵称', 'mileageKm': '累计里程（公里）', 'vin': 'VIN'}
 AUTH_MESSAGE = '小米拒绝了当前 serviceToken。请在本机更新已授权的凭据。'
 FORBIDDEN_MESSAGE = '小米拒绝了这项请求的访问权限（403）。'
-RENEWED_MESSAGE = '已续期并保留现有车辆和助手会话设置。旧任务草稿已失效，请重新获取并确认草稿。'
+RENEWED_MESSAGE = '已续期并保留现有车辆和助手会话设置。旧的待确认项目已失效，请重新获取并确认。'
 SUBMISSION_MESSAGE = '本次请求仅发送了一次，结果可能已生效。请先回查状态，再决定是否重新操作。'
 INCOMPLETE_CONTENT = '本次回复有部分内容未能显示，或有操作未能确认。'
+VEHICLE_CONTROL_UNVERIFIED = '未能验证车辆操作结果。请先查看车辆实际状态，再决定是否重新操作。'
 
 
 class CliError(Exception):
@@ -176,7 +178,7 @@ def current_draft_binding(path, binding):
             # An in-flight response may have started before this binding was removed.
             yield read_settings(path).draft_binding == binding
     except OSError:
-        raise DraftError('draft_storage', '无法访问本地任务草稿。') from None
+        raise DraftError('draft_storage', '无法访问本地待确认记录。') from None
 
 
 def token_expired(payload):
@@ -470,25 +472,32 @@ def chat_session(app, vid):
     raise CliError('session_setup_failed', '未能创建小米车辆助手会话，请检查 App 中的车辆助手是否可用。')
 
 
+def saved_vehicle_sessions(cache, scope):
+    try:
+        saved = json.loads(cache.read_text(encoding='utf-8'))
+    except (FileNotFoundError, ValueError, RecursionError):
+        return {}
+    sessions = saved.get('sessions') if isinstance(saved, dict) and saved.get('scope') == scope else None
+    return sessions if isinstance(sessions, dict) else {}
+
+
+def vehicle_session_scope(settings):
+    return binding_key({'cUserId': settings.app['cUserId']}, settings.vid, settings.chat_id)
+
+
 def vehicle_chat_id(path, settings, vid):
     if vid == settings.vid:
         if settings.chat_id is None:
             raise CliError('session_missing', '已有车辆绑定缺少车辆助手会话，请运行一次 bind。')
         return settings.chat_id
-    scope = binding_key({'cUserId': settings.app['cUserId']}, settings.vid, settings.chat_id)
+    scope = vehicle_session_scope(settings)
     cache = path.parent / '.car-sessions.json'
     temp = None
     try:
         with settings_lock(path):
             if read_settings(path).draft_binding != settings.draft_binding:
                 raise CliError('settings_changed', '技能目录中的 .env 已被修改，请检查当前配置后重试。')
-            try:
-                saved = json.loads(cache.read_text(encoding='utf-8'))
-            except (FileNotFoundError, ValueError, RecursionError):
-                saved = None
-            sessions = saved.get('sessions') if isinstance(saved, dict) and saved.get('scope') == scope else None
-            if not isinstance(sessions, dict):
-                sessions = {}
+            sessions = saved_vehicle_sessions(cache, scope)
             if valid_vid(sessions.get(vid)):
                 return sessions[vid]
             chat_id = chat_session(settings.app, vid)
@@ -593,8 +602,12 @@ def chat(app, vid, chat_id, message, path=None, *, default_binding=None):
                                     if current:
                                         registered = register_drafts_locked(path, app, vid, chat_id, frames, drafts,
                                                                             default_binding=default_binding)
-                            if registered:
-                                result['taskDrafts'] = registered
+                            task_drafts = [entry for entry in registered if entry['kind'] != VEHICLE_CONTROL]
+                            vehicle_confirmations = [entry for entry in registered if entry['kind'] == VEHICLE_CONTROL]
+                            if task_drafts:
+                                result['taskDrafts'] = task_drafts
+                            if vehicle_confirmations:
+                                result['vehicleControlConfirmations'] = vehicle_confirmations
                             if len(registered) != len(drafts):
                                 result['appOnlyContent'] = True
                         return result
@@ -604,49 +617,61 @@ def chat(app, vid, chat_id, message, path=None, *, default_binding=None):
     raise CliError('upstream_incomplete', '未收到小米车辆助手的完整回复。请求可能已送达。')
 
 
-def prepare_task(path, settings, operation, ref):
+@contextmanager
+def prepare_action(path, settings, operation, ref, kind):
     binding = settings.draft_binding
-    with current_draft_binding(path, binding) as current:
-        if not current:
-            raise DraftError('draft_binding_changed', '这份草稿属于旧的登录状态或绑定，请重新获取并确认草稿。')
-        records, record = find_draft_locked(path, binding, ref)
+    with ExitStack() as lock:
+        if not lock.enter_context(current_draft_binding(path, binding)):
+            raise DraftError('draft_binding_changed', '这份确认属于旧的登录状态或绑定，请重新获取并确认。')
+        records, record = find_draft_locked(path, binding, ref, kind)
         vid, chat_id = settings.vid, settings.chat_id
         if target := record.get('target'):
             vid, chat_id = target['vid'], target['chatId']
             if target['binding'] != binding_key(settings.app, vid, chat_id):
-                raise DraftError('draft_binding_changed', '草稿的车辆会话已失效，请重新获取并确认草稿。')
+                raise DraftError('draft_binding_changed', '原车辆会话已失效，请重新获取并确认。')
+            if kind == VEHICLE_CONTROL and operation == 'confirm':
+                sessions = saved_vehicle_sessions(path.parent / '.car-sessions.json', vehicle_session_scope(settings))
+                if sessions.get(vid) != chat_id:
+                    raise DraftError('draft_binding_changed', '原车辆会话已失效，请重新获取并确认。')
         if operation == 'confirm':
             if chat_id is None:
                 raise CliError('session_missing', '已有车辆绑定缺少车辆助手会话，请运行一次 bind。')
             available_car(vehicles(settings.app), vid)
-        del records[ref]
-        write_registry_locked(path, records)
-        return vid, chat_id, record['payload']
+        consume_draft_locked(path, records, ref, record)
+        # Keep a vehicle approval bound to the current settings until its one submission completes.
+        if kind != VEHICLE_CONTROL:
+            lock.close()
+        yield vid, chat_id, record['payload']
+
+
+def submission_frames(app, body, *, expected_chat=None):
+    frames = []
+    with post(CHAT_HOST, '/api/v1/chat/stream', envelope(body), chat_headers(app, 'text/event-stream'), 45) as response:
+        if response.headers.get_content_type() != 'text/event-stream':
+            raise ValueError('content type')
+        for item in chat_events(response):
+            check_chat_access(item)
+            if expected_chat is not None and item.get('chat_id', expected_chat) != expected_chat:
+                raise ValueError('unexpected chat')
+            if (frames and frames[0].get('type') == 'query_created'
+                    and frames[-1].get('type') != 'done'
+                    and item.get('type') in PREVIEW_STAGES and 'error' not in item
+                    and item.get('status') in (None, '', 'success', 'running')
+                    and item.get('query_id') in (None, frames[0].get('query_id'))):
+                continue
+            frames.append(item)
+            if len(frames) > 3 or (expected_chat is not None and item.get('type') == 'done'):
+                break
+    return frames
 
 
 def submit_task(app, vid, chat_id, draft):
     body = commit_body(draft, vid, chat_id)
-    frames = []
-    intermediate = {'progress', 'text', 'thinking', 'thinking_chunk', 'runtime_log',
-                    'internal_link', 'phoenix_trace_link'}
     reason = '缺少任务回执或结束事件'
     try:
-        with post(CHAT_HOST, '/api/v1/chat/stream', envelope(body), chat_headers(app, 'text/event-stream'), 45) as response:
-            if response.headers.get_content_type() != 'text/event-stream':
-                raise ValueError('content type')
-            for item in chat_events(response):
-                check_chat_access(item)
-                if (frames and frames[0].get('type') == 'query_created'
-                        and frames[-1].get('type') != 'done'
-                        and item.get('type') in intermediate and 'error' not in item
-                        and item.get('status') in (None, '', 'success', 'running')
-                        and item.get('query_id') in (None, frames[0].get('query_id'))):
-                    continue
-                frames.append(item)
-                if len(frames) > 3:
-                    break
+        frames = submission_frames(app, body)
     except (HTTPException, OSError, KeyError, TypeError, ValueError, RecursionError):
-        frames.clear()
+        frames = []
         reason = '收到的响应流不完整或格式无法解析'
     if len(frames) > 3:
         reason = '响应包含额外的业务事件'
@@ -672,6 +697,35 @@ def submit_task(app, vid, chat_id, draft):
     raise CliError('task_unverified', f'未能验证任务操作结果（{reason}），请查询任务状态后再操作。')
 
 
+def submit_vehicle_control(app, vid, chat_id, draft):
+    body = commit_body(draft, vid, chat_id)
+    try:
+        frames = submission_frames(app, body, expected_chat=chat_id)
+    except CliError as error:
+        if error.code == 'upstream_auth':
+            raise
+        frames = []
+    except (HTTPException, OSError, KeyError, TypeError, ValueError, RecursionError, KeyboardInterrupt):
+        frames = []
+    if len(frames) == 3:
+        created, reply, done = frames
+        query = created.get('query_id')
+        text = reply.get('response')
+        resolution = body['interactionResolution']
+        secrets = set(app.values()) | {resolution[key] for key in RESOLUTION_FIELDS}
+        if (valid_id(query) and query != draft['query']
+                and [frame.get('type') for frame in frames] == ['query_created', 'agent_response', 'done']
+                and all(frame.get('query_id') == query and frame.get('chat_id') == chat_id
+                        and 'error' not in frame for frame in frames)
+                and created.get('status') in (None, '', 'success', 'running')
+                and reply.get('status') in (None, '', 'success') and reply.get('response_type') == 'text'
+                and isinstance(text, str) and text.strip()
+                and not any(secret == text or len(secret) >= 5 and secret in text for secret in secrets)
+                and done.get('status') == 'success' and done.get('done') is True):
+            return {'text': text, 'appOnlyContent': False}
+    raise CliError('vehicle_control_unverified', VEHICLE_CONTROL_UNVERIFIED)
+
+
 def read_message(message=None):
     try:
         value = sys.stdin.buffer.read() if message is None else message.encode('utf-8')
@@ -694,6 +748,8 @@ def describe_vehicles(cars, default):
 
 def run_bound(path, settings, args):
     command = args.command
+    action_command = command in ('task', 'vehicle-control')
+    kind = VEHICLE_CONTROL if command == 'vehicle-control' else None
     if command == 'vehicles' and (not settings.app or settings.vid is None):
         app = settings.app
         if not app:
@@ -705,9 +761,9 @@ def run_bound(path, settings, args):
     if command == 'renew':
         renew_settings(path, settings)
         return notice
-    if command == 'task' and args.operation == 'cancel':
-        prepare_task(path, settings, args.operation, args.ref)
-        return {'text': '已放弃本次确认。', 'appOnlyContent': False}
+    if action_command and args.operation == 'cancel':
+        with prepare_action(path, settings, args.operation, args.ref, kind):
+            return {'text': '已放弃本次确认。', 'appOnlyContent': False}
 
     hint = getattr(args, 'car', None)
     vid = settings.vid if hint is None else None
@@ -717,10 +773,11 @@ def run_bound(path, settings, args):
     for renewed in (False, True):
         app = settings.app
         try:
-            if command == 'task':
-                vid, chat_id, draft = prepare_task(path, settings, args.operation, args.ref)
-                submitted = True
-                return submit_task(app, vid, chat_id, draft)
+            if action_command:
+                with prepare_action(path, settings, args.operation, args.ref, kind) as (vid, chat_id, draft):
+                    submitted = True
+                    submit = submit_vehicle_control if kind == VEHICLE_CONTROL else submit_task
+                    return submit(app, vid, chat_id, draft)
             if cars is None:
                 cars = vehicles(app)
             if command == 'vehicles':
@@ -736,11 +793,16 @@ def run_bound(path, settings, args):
                     default_binding = settings.draft_binding if vid != settings.vid else None
                     submitted = True
                     result = chat(app, vid, chat_id, message, path, default_binding=default_binding)
-                    if hint is not None:
+                    confirmations = result.get('vehicleControlConfirmations')
+                    if hint is not None or confirmations:
                         result['vehicle'] = {'vid': vid, **display_fields(car)}
+                        if confirmations and (vin := vehicle_vin(car)):
+                            result['vehicle']['vin'] = vin
             return {**result, **notice} if renewed else result
         except CliError as error:
             if error.code != 'upstream_auth' or renewed or not settings.renewal:
+                if submitted and kind == VEHICLE_CONTROL and error.code == 'upstream_auth':
+                    raise CliError('vehicle_control_unverified', f'{VEHICLE_CONTROL_UNVERIFIED} {error}') from None
                 parts = [str(error)]
                 if renewed:
                     parts.append(RENEWED_MESSAGE)
@@ -753,12 +815,14 @@ def run_bound(path, settings, args):
             candidate, cars = renew_settings(path, settings, selected_vid=vid, hint=hint,
                                              discovery=command == 'vehicles')
         except (CliError, RenewalError) as error:
+            if submitted and kind == VEHICLE_CONTROL:
+                raise CliError('vehicle_control_unverified', f'{VEHICLE_CONTROL_UNVERIFIED} {error}') from None
             if submitted:
                 raise CliError(error.code, f'{error} {SUBMISSION_MESSAGE}') from None
             raise
         if submitted:
             raise CliError('session_renewed_request_unverified', f'{RENEWED_MESSAGE} {SUBMISSION_MESSAGE}')
-        if command == 'task':
+        if action_command:
             raise DraftError('draft_binding_changed', RENEWED_MESSAGE)
         settings = replace(settings, app=candidate)
 
@@ -781,10 +845,11 @@ def main(argv=None):
             command.add_argument('--details', action='store_true', help='一并显示所选车辆的详细字段')
         elif name == 'chat':
             command.add_argument('message', nargs='?', help='消息原文，省略时读取标准输入')
-    action = sub.add_parser('task', help='确认或放弃指定任务草稿')
-    action.add_argument('operation', choices=['confirm', 'cancel'])
-    action.add_argument('ref', help='已展示草稿的 ref')
-    action.add_argument('--json', action='store_true', help='输出 JSON')
+    for name, help_text in [('task', '确认或放弃指定任务草稿'), ('vehicle-control', '确认或放弃指定车辆操作')]:
+        action = sub.add_parser(name, help=help_text)
+        action.add_argument('operation', choices=['confirm', 'cancel'])
+        action.add_argument('ref', help='已展示的确认编号')
+        action.add_argument('--json', action='store_true', help='输出 JSON')
     args = parser.parse_args(argv)
     as_json = getattr(args, 'json', False)
     path = settings_path()
@@ -795,9 +860,9 @@ def main(argv=None):
             fields = run_bound(path, read_settings(path), args)
         if as_json:
             print(json.dumps(fields, ensure_ascii=False))
-        elif args.command in ('chat', 'task'):
+        elif args.command in ('chat', 'task', 'vehicle-control'):
             if vehicle := fields.get('vehicle'):
-                label = vehicle.get('carPlate') or vehicle.get('name') or vehicle.get('model')
+                label = vehicle.get('carPlate') or vehicle.get('name') or vehicle.get('vin') or vehicle.get('model')
                 print(f'车辆 {label}' if label else '车辆')
             if fields['text']:
                 print(fields['text'])
@@ -805,6 +870,8 @@ def main(argv=None):
                 print(INCOMPLETE_CONTENT)
             for draft in fields.get('taskDrafts', []):
                 print(f'{draft["title"]} · 草稿编号 {draft["ref"]}')
+            for confirmation in fields.get('vehicleControlConfirmations', []):
+                print(f'车辆操作确认编号 {confirmation["ref"]}')
             if 'sessionNotice' in fields:
                 print(fields['sessionNotice'])
         elif args.command == 'vehicles':

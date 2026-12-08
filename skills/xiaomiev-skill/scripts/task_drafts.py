@@ -1,4 +1,4 @@
-"""Validate and store the workspace actions offered by Xiaomi task cards."""
+"""Validate and store the pending actions offered by Xiaomi assistant cards."""
 
 from hashlib import sha256
 import json
@@ -9,13 +9,14 @@ import re
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
-from assistant_cards import obj
+from assistant_cards import VEHICLE_CONTROL, obj
 
 ID = re.compile(r'[A-Za-z0-9_.:-]{1,256}')
 REF = re.compile(r'[a-f0-9]{32}')
 DIGEST = re.compile(r'[a-f0-9]{64}')
 PREVIEW_STAGES = {'progress', 'internal_link', 'phoenix_trace_link', 'text', 'thinking', 'thinking_chunk', 'runtime_log'}
 ACTION_FIELDS = {'item_id', 'card_id', 'intent', 'draft_state', 'draft_version'}
+RESOLUTION_FIELDS = {'state_version', 'action_hash', 'approval_token', 'pending_state_ref'}
 
 
 class DraftError(Exception):
@@ -73,7 +74,40 @@ def valid_commit(commit, intent, title):
             and all(nonempty(obj(entry).get('action_key')) and nonempty(entry.get('value')) for entry in actions))
 
 
+def valid_vehicle_commit(commit):
+    if set(commit) != {'content_blocks', 'interactionResolution', 'cardUpdates'}:
+        return False
+    blocks, resolution, updates = commit['content_blocks'], obj(commit['interactionResolution']), commit['cardUpdates']
+    if (not isinstance(blocks, list) or len(blocks) != 1 or set(obj(blocks[0])) != {'type', 'text'}
+            or blocks[0]['type'] != 'text' or not nonempty(blocks[0]['text'])
+            or set(resolution) != RESOLUTION_FIELDS | {'action'} or resolution['action'] != 'approve'
+            or not all(nonempty(resolution[key]) for key in RESOLUTION_FIELDS)
+            or not isinstance(updates, list) or not updates):
+        return False
+    for update in map(obj, updates):
+        data = obj(update.get('update_data'))
+        controls = data.get('controls')
+        if (set(update) != {'pending_state_ref', 'update_data'}
+                or update['pending_state_ref'] != resolution['pending_state_ref'] or set(data) != {'controls'}
+                or not isinstance(controls, list) or not controls):
+            return False
+        for control in map(obj, controls):
+            value = control.get('value')
+            if (set(control) != {'ability_id', 'value'} or type(control['ability_id']) is not int
+                    or type(value) not in (int, str, bool, float)
+                    or (type(value) is float and not isfinite(value))):
+                return False
+    return True
+
+
+def vehicle_control_item(commit):
+    return sha256(commit['interactionResolution']['pending_state_ref'].encode()).hexdigest()
+
+
 def commit_data(draft):
+    if draft['kind'] == VEHICLE_CONTROL:
+        commit = draft['commit']
+        return commit if valid_vehicle_commit(commit) else None
     workspace = draft['task']['workspace']
     intent, title = draft['intent'], draft['name']
     if draft['kind'] == 'hyperTask':
@@ -117,9 +151,15 @@ def drafts_by_item(records):
         raise ValueError('invalid draft records')
     by_item = {}
     for ref, record in records.items():
-        if not REF.fullmatch(ref) or set(obj(record)) not in ({'binding', 'payload'}, {'binding', 'payload', 'target'}):
+        record = obj(record)
+        kind = record.get('kind')
+        handled = kind == VEHICLE_CONTROL and 'item' in record
+        fields = {'binding', 'item' if handled else 'payload'}
+        if kind == VEHICLE_CONTROL:
+            fields.add('kind')
+        if not REF.fullmatch(ref) or set(record) not in (fields, fields | {'target'}):
             raise ValueError('invalid draft record')
-        binding, payload = record['binding'], record['payload']
+        binding = record['binding']
         if not isinstance(binding, str) or not DIGEST.fullmatch(binding):
             raise ValueError('invalid draft binding')
         target = obj(record.get('target'))
@@ -127,12 +167,25 @@ def drafts_by_item(records):
                                    or not valid_vid(target['vid']) or not valid_vid(target['chatId'])
                                    or not isinstance(target['binding'], str) or not DIGEST.fullmatch(target['binding'])):
             raise ValueError('invalid draft target')
-        if (set(obj(payload)) != {'commit', 'query', 'intent', 'title'} or not valid_id(payload['query'])
-                or not nonempty(payload['title'])
-                or not valid_commit(obj(payload['commit']), payload['intent'], payload['title'])):
-            raise ValueError('invalid draft payload')
-        item = payload['commit']['workspaceAction']['item_id']
-        key = binding, target.get('vid'), target.get('chatId'), item
+        if handled:
+            item = record['item']
+            if not isinstance(item, str) or not DIGEST.fullmatch(item):
+                raise ValueError('invalid handled interaction')
+        else:
+            payload = obj(record['payload'])
+            if (set(payload) != {'commit', 'query', 'intent', 'title'} or not valid_id(payload['query'])
+                    or not nonempty(payload['title'])):
+                raise ValueError('invalid draft payload')
+            commit = obj(payload['commit'])
+            if kind == VEHICLE_CONTROL:
+                if payload['intent'] != 'approve' or not valid_vehicle_commit(commit):
+                    raise ValueError('invalid vehicle control payload')
+                item = vehicle_control_item(commit)
+            else:
+                if not valid_commit(commit, payload['intent'], payload['title']):
+                    raise ValueError('invalid task payload')
+                item = commit['workspaceAction']['item_id']
+        key = binding, target.get('vid'), target.get('chatId'), kind, item
         if key in by_item:
             raise ValueError('duplicate draft item')
         by_item[key] = ref
@@ -157,7 +210,7 @@ def read_registry_locked(path):
         records = document['drafts']
         return records, drafts_by_item(records)
     except (OSError, ValueError, RecursionError):
-        raise DraftError('draft_storage', '无法访问本地任务草稿。') from None
+        raise DraftError('draft_storage', '无法访问本地待确认记录。') from None
 
 
 def write_registry_locked(path, records):
@@ -181,7 +234,7 @@ def write_registry_locked(path, records):
             finally:
                 os.close(directory)
     except (OSError, ValueError, RecursionError):
-        raise DraftError('draft_storage', '无法访问本地任务草稿。') from None
+        raise DraftError('draft_storage', '无法访问本地待确认记录。') from None
     finally:
         if temp is not None:
             try:
@@ -218,12 +271,18 @@ def register_drafts_locked(path, app, vid, chat_id, frames, drafts, *, default_b
         data = commit_data(draft)
         if data is None:
             continue
+        kind = draft['kind']
+        vehicle = kind == VEHICLE_CONTROL
+        if vehicle and (frames[-1].get('done') is not True or any(
+                frame.get('chat_id', chat_id if frame.get('type') in PREVIEW_STAGES else None) != chat_id
+                for frame in frames)):
+            continue
         payload = {'commit': data, 'query': query, 'intent': draft['intent'], 'title': draft['name']}
         encoded = json.dumps(payload, ensure_ascii=False)
         if any(secret in encoded for secret in app.values() if len(secret) >= 5):
             continue
-        item = data['workspaceAction']['item_id']
-        key = binding, target.get('vid'), target.get('chatId'), item
+        item = vehicle_control_item(data) if vehicle else data['workspaceAction']['item_id']
+        key = binding, target.get('vid'), target.get('chatId'), VEHICLE_CONTROL if vehicle else None, item
         ref = by_item.get(key)
         if ref is None:
             ref = uuid4().hex
@@ -233,21 +292,36 @@ def register_drafts_locked(path, app, vid, chat_id, frames, drafts, *, default_b
             record = {'binding': binding, 'payload': payload}
             if target:
                 record['target'] = target
+            if vehicle:
+                record['kind'] = VEHICLE_CONTROL
             records[ref] = record
-        elif json.dumps(records[ref]['payload'], ensure_ascii=False) != encoded:
+        elif 'payload' not in records[ref] or json.dumps(records[ref]['payload'], ensure_ascii=False) != encoded:
             continue
-        entries.append({'ref': ref, 'kind': draft['kind'], 'intent': draft['intent'], 'title': draft['name']})
+        entry = {'ref': ref, 'kind': kind, 'intent': draft['intent'], 'title': draft['name']}
+        if vehicle:
+            entry['actions'] = [{'label': label, 'value': value} for label, value in draft['fields']]
+        entries.append(entry)
     if len(records) != initial_count:
         write_registry_locked(path, records)
     return entries
 
 
-def find_draft_locked(path, binding, ref):
+def find_draft_locked(path, binding, ref, kind=None):
     if REF.fullmatch(ref):
         records, _ = read_registry_locked(path)
         record = records.get(ref)
-        if record is not None:
+        if record is not None and record.get('kind') == kind and 'payload' in record:
             if record['binding'] != binding:
-                raise DraftError('draft_binding_changed', '这份草稿属于旧的登录状态或绑定，请重新获取并确认草稿。')
+                raise DraftError('draft_binding_changed', '这份确认属于旧的登录状态或绑定，请重新获取并确认。')
             return records, record
-    raise DraftError('draft_unavailable', '找不到这份可操作的草稿，或草稿已处理。')
+    raise DraftError('draft_unavailable', '找不到这份待确认记录，或记录已处理。')
+
+
+def consume_draft_locked(path, records, ref, record):
+    if record.get('kind') == VEHICLE_CONTROL:
+        # Remember the handled interaction without retaining its approval token.
+        records[ref] = {key: value for key, value in record.items() if key != 'payload'}
+        records[ref]['item'] = vehicle_control_item(record['payload']['commit'])
+    else:
+        del records[ref]
+    write_registry_locked(path, records)

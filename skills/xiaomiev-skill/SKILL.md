@@ -1,6 +1,6 @@
 ---
 name: xiaomiev-skill
-description: 与小米汽车 App 的车辆助手对话，查询车辆资料和停车照片，查找地点、规划路线，管理超级任务和计划任务。
+description: 与小米汽车 App 的车辆助手对话，查询车辆资料和停车照片，查找地点、规划路线，操作车辆，管理超级任务和计划任务。
 compatibility: Python 3.11+，CLI 需要能访问小米汽车服务。
 license: MIT
 ---
@@ -21,6 +21,12 @@ license: MIT
 - 用户明确查询详细资料时，运行 `python3 <脚本路径> profile --details --json`，从 `vehicleDetails` 中按用户所问原样展示，保留上游的字段值、单位及空值。
 - 除下述计划任务修改流程外，其他小米汽车请求使用 `python3 <脚本路径> chat "消息" --json`。将用户本轮原话作为一个位置参数传入，保留字词和换行。通过 shell 调用时，将消息安全引用为一个参数。展示 `text`，保留地图链接和任务卡片详情。若回复有缺项，说明具体缺少的内容或未确认的操作结果。
 - 停车照片在 `photos` 中按上游顺序返回，每项包含视角标签 `label`、本地路径 `path` 和 MIME 类型 `mimeType`。下载和解密需要 `pycryptodome`。
+
+## 车辆操作确认
+
+- 按对话流程转发车辆操作的原话。收到 `vehicleControlConfirmations` 时，展示 `vehicle` 中的目标车辆以及每项的 `actions` 和本地编号 `ref`。等待用户本人明确确认要执行的这一项，再运行 `python3 <脚本路径> vehicle-control confirm <ref> --json`。用户没有明确具体项时先请用户选择。
+- 取消时运行 `python3 <脚本路径> vehicle-control cancel <ref> --json`，在本地放弃该项。收到文字回复时，展示小米实际返回的结果。
+- 收到 `vehicle_control_unverified` 时，说明车辆操作结果未验证，先查看车辆实际状态。同一个编号只能提交一次。编号失效或绑定变更后，重新获取确认卡，并请用户再次明确确认。
 
 ## 任务草稿与直接操作
 
@@ -50,4 +56,4 @@ license: MIT
 - `reauthorization_required`：请用户在本机 `.env` 更新三项凭据。
 - `upstream_auth` 或 `renewal_not_configured`：请用户检查 `.env` 中的三项凭据。
 - `upstream_forbidden`：说明小米拒绝了请求权限。
-- 收到 `session_renewed_request_unverified` 或提示本次请求仅发送一次时，先只读回查结果，再按实际状态回复用户。收到续期成功提示或 `draft_binding_changed` 时，重新获取草稿并请用户确认后再提交。
+- 收到 `session_renewed_request_unverified` 或提示本次请求仅发送一次时，先只读回查结果，再按实际状态回复用户。收到续期成功提示或 `draft_binding_changed` 时，重新获取确认卡或草稿，并请用户确认后再提交。
