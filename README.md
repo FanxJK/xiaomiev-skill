@@ -46,8 +46,6 @@ npx skills add FanxJK/xiaomiev-skill --skill xiaomiev-skill
 2. **填写 `.env`**。将仓库的 [`.env.example`](.env.example) 复制到 `SKILL.md` 所在目录，命名为 `.env`，填入三项凭据。
 3. **绑定车辆**。在 `SKILL.md` 所在目录运行 `python3 scripts/xiaomiev.py bind`。本人车辆和小米汽车 App 已授权给当前账号的车辆均可绑定。单车自动绑定，多车可在交互终端按序号选择，或用 `bind --car "车辆名"`、`bind --car "车牌号"` 或 `bind --car "VIN"` 指定。绑定成功后，默认车辆写回 `.env`。
 
-绑定后，车辆服务令牌失效时会尝试自动续期，并保留原车辆和助手会话。
-
 ### 命令示例
 
 在 `SKILL.md` 所在目录运行。
@@ -88,6 +86,10 @@ python3 -m pip install pycryptodome
 ---
 
 ## 更新日志
+
+### 2026-12-13
+
+- 移除独立的 `renew` 命令，由脚本自动静默更新过期令牌。
 
 ### 2026-12-08
 

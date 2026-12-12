@@ -128,6 +128,10 @@ def binding_key(app, vid, chat_id):
     return sha256(material).hexdigest()
 
 
+def draft_binding_key(app, vid, chat_id):
+    return binding_key({key: value for key, value in app.items() if key != 'serviceToken'}, vid, chat_id)
+
+
 def registry_path(path):
     return path.parent / '.task-drafts' / 'drafts.json'
 
@@ -243,11 +247,30 @@ def write_registry_locked(path, records):
                 pass
 
 
-def remove_binding_locked(path, binding):
+def remove_binding_locked(path, *bindings):
     records, _ = read_registry_locked(path)
-    remaining = {ref: record for ref, record in records.items() if record['binding'] != binding}
+    remaining = {ref: record for ref, record in records.items() if record['binding'] not in bindings}
     if len(remaining) != len(records):
         write_registry_locked(path, remaining)
+
+
+def migrate_binding_locked(path, app, vid, chat_id):
+    legacy = binding_key(app, vid, chat_id)
+    binding = draft_binding_key(app, vid, chat_id)
+    records, _ = read_registry_locked(path)
+    changed = False
+    for record in records.values():
+        if record['binding'] != legacy:
+            continue
+        if target := record.get('target'):
+            target_vid, target_chat = target['vid'], target['chatId']
+            if target['binding'] != binding_key(app, target_vid, target_chat):
+                raise DraftError('draft_storage', '无法验证本地待确认记录的车辆会话。')
+            target['binding'] = draft_binding_key(app, target_vid, target_chat)
+        record['binding'] = binding
+        changed = True
+    if changed:
+        write_registry_locked(path, records)
 
 
 def register_drafts_locked(path, app, vid, chat_id, frames, drafts, *, default_binding=None):
@@ -261,7 +284,7 @@ def register_drafts_locked(path, app, vid, chat_id, frames, drafts, *, default_b
             or any(frame.get('type') not in PREVIEW_STAGES | {'agent_response'} or frame.get('query_id') not in (None, query)
                    for frame in frames[1:-1])):
         return []
-    session_binding = binding_key(app, vid, chat_id)
+    session_binding = draft_binding_key(app, vid, chat_id)
     binding = default_binding or session_binding
     target = {'vid': vid, 'chatId': chat_id, 'binding': session_binding} if default_binding else {}
     records, by_item = read_registry_locked(path)
@@ -312,7 +335,7 @@ def find_draft_locked(path, binding, ref, kind=None):
         record = records.get(ref)
         if record is not None and record.get('kind') == kind and 'payload' in record:
             if record['binding'] != binding:
-                raise DraftError('draft_binding_changed', '这份确认属于旧的登录状态或绑定，请重新获取并确认。')
+                raise DraftError('draft_binding_changed', '这份确认属于旧的车辆绑定，请重新获取并确认。')
             return records, record
     raise DraftError('draft_unavailable', '找不到这份待确认记录，或记录已处理。')
 

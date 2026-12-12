@@ -33,7 +33,7 @@ license: MIT
 - `taskDrafts` 是本轮可确认的草稿。展示实际返回的名称、触发条件、时间和动作，指定车辆时一并展示 `vehicle`。等用户本人明确选定并确认一份草稿后，运行 `python3 <脚本路径> task confirm <ref> --json`。草稿编号已对应生成时的车辆和助手会话。
 - 用 `python3 <脚本路径> task cancel <ref> --json` 在本地放弃指定草稿。
 - 收到 `task_unverified` 时，按任务类别和完整名称回查列表或详情，根据实际结果回复。
-- 收到 `draft_storage` 时，说明本地草稿无法读取或保存，确认请求未发送。
+- 收到 `draft_storage` 时，说明本地草稿无法读取或保存，确认未被小米受理。
 - 原地修改超级任务时，沿用原任务的完整名称，说明要改的字段并保留其余设置。小米返回 `intent: update` 的草稿时，展示修改预览并按该 `ref` 确认，然后回查原任务详情。
 - 超级任务修改、计划任务删除也可能由小米返回文字结果。只有用户已明确授权且目标和操作都明确时，才发送可能直接更改任务的 `chat` 请求。若小米只返回预览且无 `taskDrafts`，展示实际预览并按任务名称回查状态。
 
@@ -50,10 +50,10 @@ license: MIT
 
 请用户在 `SKILL.md` 所在目录的 `.env` 中按 `字段=值` 逐行填写 `passToken`、`userId` 和 `deviceId`。三项取自本人小米汽车 App 发往 `https://account.xiaomi.com/pass/serviceLogin` 且查询参数含 `sid=iccc_app_api` 的同一条请求的 `Cookie`。
 
-运行 `python3 <脚本路径> bind` 绑定车辆，成功后将绑定信息写回 `.env`。多辆车时可用 `bind --car "车辆名"` 或 `bind --car "完整 VIN"` 指定默认车辆，匹配规则与查询及对话相同。明确的服务鉴权失败会触发一次自动续期。用户要求手动续期时运行 `python3 <脚本路径> renew --json`。
+运行 `python3 <脚本路径> bind` 绑定车辆，成功后将绑定信息写回 `.env`。多辆车时可用 `bind --car "车辆名"` 或 `bind --car "完整 VIN"` 指定默认车辆，匹配规则与查询及对话相同。
 
 - `not_bound` 或 `session_missing`：配置完成后运行 `python3 <脚本路径> bind`。
 - `reauthorization_required`：请用户在本机 `.env` 更新三项凭据。
 - `upstream_auth` 或 `renewal_not_configured`：请用户检查 `.env` 中的三项凭据。
 - `upstream_forbidden`：说明小米拒绝了请求权限。
-- 收到 `session_renewed_request_unverified` 或提示本次请求仅发送一次时，先只读回查结果，再按实际状态回复用户。收到续期成功提示或 `draft_binding_changed` 时，重新获取确认卡或草稿，并请用户确认后再提交。
+- 当 `chat` 可能涉及车辆操作或任务变更且返回 `upstream_incomplete` 时，先只读回查结果，再按实际状态回复用户。收到 `draft_binding_changed` 时，重新获取确认卡或草稿，并请用户确认后再提交。
