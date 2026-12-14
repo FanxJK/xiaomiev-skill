@@ -30,10 +30,9 @@ def display(value, credentials):
 
 
 def at_path(value, path):
-    keys = path.split('/') if isinstance(path, str) else []
-    if not keys:
+    if not isinstance(path, str):
         return None
-    for key in keys:
+    for key in path.split('/'):
         value = obj(value).get(key)
     return value
 
@@ -81,9 +80,10 @@ def is_visible(node, state, item=None):
 
 
 def point(value):
-    coords = [obj(value).get(key) for key in ('longitude', 'latitude')]
+    poi = obj(value)
     numbers = []
-    for value, limit in zip(coords, (180, 90)):
+    for key, limit in (('longitude', 180), ('latitude', 90)):
+        value = poi.get(key)
         if type(value) not in (str, int, float) or not re.fullmatch(r'-?\d+(?:\.\d+)?', str(value)):
             return ''
         number = float(str(value))
@@ -128,8 +128,8 @@ def marker_link(data, credentials):
         return None
     markers = []
     for position, poi in zip(positions, pois):
-        name = obj(poi).get('name', obj(poi).get('label'))
-        if (not isinstance(name, str) or not display(name, credentials) or position == '0,0'
+        name = poi.get('name', poi.get('label'))
+        if (not display(name, credentials) or position == '0,0'
                 or any(c in ',|' for c in name)):
             return None
         markers.append(f'{position},{name.strip()}')
@@ -344,7 +344,7 @@ def task_card(spec, nodes, state, credentials):
         path = repeat.get('statePath')
         if repeat and (item is not None or not isinstance(path, str) or not path.startswith('/')):
             return
-        scopes = rows(at_path(state, path[1:])) if isinstance(path, str) and repeat else [item]
+        scopes = rows(at_path(state, path[1:])) if repeat else [item]
         for scope in scopes:
             if not is_visible(node, state, scope):
                 continue
