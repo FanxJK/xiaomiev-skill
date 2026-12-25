@@ -19,6 +19,7 @@
 - 路线与地点：驾车路线、预计用时和高德链接；地点信息和地图标记链接。
 - 停车照片：读取和解密已有照片，返回本地路径、视角标签和 MIME 类型。
 - 多车支持：本人车辆和已授权车辆均可绑定，查询和对话可用 `--car` 临时选车。
+- 年度报告：按 SOP 采集并生成年度用车报告（数据校验 + HTML 可视化，可导出 PDF），见 [references/annual-report.md](skills/xiaomiev-skill/references/annual-report.md)。
 
 ---
 
@@ -74,6 +75,12 @@ python3 scripts/xiaomiev.py task confirm "<ref>" --json
 python3 -m pip install pycryptodome
 ```
 
+### 年度用车报告
+
+按 [references/annual-report.md](skills/xiaomiev-skill/references/annual-report.md) 的 SOP 可以做一份年度用车报告：固定提示词在 [references/annual-report-prompts.json](skills/xiaomiev-skill/references/annual-report-prompts.json)，可视化模板是 [assets/annual-report-template.html](skills/xiaomiev-skill/assets/annual-report-template.html)（示例数据内嵌，换年份只替换 `DATA`），校验用 `python3 scripts/validate_annual_report.py data.json`，导出 PDF 用 `node scripts/export_annual_report_pdf.mjs report.html`。
+
+> 需先在车机或小米汽车 App 打开「行程回顾」，否则查不到总里程；公开分享前按 SOP 的脱敏清单检查。
+
 ---
 
 ## 确认与限制
@@ -120,15 +127,21 @@ python3 -m pip install pycryptodome
 ```text
 xiaomiev-skill/
 ├── assets/
+│   ├── annual-report-template.html
 │   └── xiaomi-ev.svg
 ├── skills/
 │   └── xiaomiev-skill/
 │       ├── SKILL.md
+│       ├── references/
+│       │   ├── annual-report.md
+│       │   └── annual-report-prompts.json
 │       └── scripts/
 │           ├── assistant_cards.py
+│           ├── export_annual_report_pdf.mjs
 │           ├── parking_photos.py
 │           ├── service_renewal.py
 │           ├── task_drafts.py
+│           ├── validate_annual_report.py
 │           └── xiaomiev.py
 ├── .env.example
 ├── .gitignore

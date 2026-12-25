@@ -46,6 +46,12 @@ license: MIT
 3. 按完整名称单独请求删除旧任务，回查确认它已退出生效列表，再运行 `python3 <脚本路径> task confirm <ref> --json`。如需重取失效草稿，仅提交与已确认配置一致的草稿。
 4. 回查新任务，核对名称、时间、重复规则和动作，确认只有一条匹配的生效记录。任一步结果不明确时先回查，再按实际状态告诉用户已完成哪一步。
 
+## 年度用车报告
+
+- 用户要做年度用车总结 / 年度报告时，按 `references/annual-report.md` 的 SOP 执行：用 `references/annual-report-prompts.json` 的提示词调用 `chat` 采集，整理为 `data.json` 并用 `scripts/validate_annual_report.py` 校验，替换 `assets/annual-report-template.html` 的内嵌 `DATA` 出图，必要时用 `scripts/export_annual_report_pdf.mjs` 导出 PDF。
+- 年度数据依赖车机或 App 的「行程回顾」开关：拿不到总里程时先提醒用户打开；智驾里程高于总里程的月份占比留空（`null`）并加脚注；NOA、ACC/LCC、自动泊车等只作生涯累计，不并入年度统计。
+- 报告含位置、车牌等个人信息，公开前按 SOP 的脱敏清单自查。
+
 ## 绑定与鉴权
 
 请用户在 `SKILL.md` 所在目录的 `.env` 中按 `字段=值` 逐行填写 `passToken`、`userId` 和 `deviceId`。三项取自本人小米汽车 App 发往 `https://account.xiaomi.com/pass/serviceLogin` 且查询参数含 `sid=iccc_app_api` 的同一条请求的 `Cookie`。

@@ -1,0 +1,613 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>年度用车报告模板（示例数据）</title>
+<style>
+  :root{
+    --paper:#F4F1EA;
+    --card:#FFFFFF;
+    --ink:#16181D;
+    --ink-2:#3A3D45;
+    --muted:#6E6B63;
+    --line:rgba(22,24,29,.10);
+    --accent:#FF6A00;
+    --accent-soft:#FFE8D6;
+    --c-mid:#16181D;
+    --c-commute:#8A8D94;
+    --c-micro:#CFCBC1;
+    --c-long:#FF6A00;
+    --radius:26px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html{-webkit-text-size-adjust:100%}
+  body{
+    background:var(--paper);
+    color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","PingFang SC","Hiragino Sans GB","Helvetica Neue",sans-serif;
+    line-height:1.5;
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1080px;margin:0 auto;padding:clamp(16px,3vw,36px) clamp(14px,3vw,28px) 64px}
+
+  /* ---------- Hero ---------- */
+  .hero{
+    position:relative;overflow:hidden;
+    color:#fff;border-radius:34px;
+    padding:clamp(26px,4.6vw,54px);
+    background:
+      radial-gradient(120% 130% at 100% 0%,rgba(255,106,0,.40),transparent 46%),
+      radial-gradient(80% 100% at 0% 100%,rgba(110,150,255,.12),transparent 55%),
+      #111318;
+  }
+  .hero::after{
+    content:"";position:absolute;right:-90px;bottom:-120px;width:340px;height:340px;border-radius:50%;
+    background:radial-gradient(circle,rgba(255,106,0,.30),transparent 68%);pointer-events:none;
+  }
+  .hero-top{display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap;align-items:center;margin-bottom:clamp(26px,5vw,58px)}
+  .tag{
+    display:inline-flex;align-items:center;gap:8px;font-size:13px;letter-spacing:.04em;
+    padding:7px 12px;border:1px solid rgba(255,255,255,.22);border-radius:999px;color:rgba(255,255,255,.86);
+    background:rgba(255,255,255,.05)
+  }
+  .tag i{width:7px;height:7px;border-radius:50%;background:var(--accent);display:inline-block}
+  .hero-date{font-size:13px;letter-spacing:.08em;color:rgba(255,255,255,.55);font-variant-numeric:tabular-nums}
+  .hero-eyebrow{font-size:13px;letter-spacing:.22em;color:rgba(255,255,255,.55);margin-bottom:8px}
+  .hero-number{
+    font-size:clamp(64px,13.4vw,164px);font-weight:700;letter-spacing:-.05em;line-height:.92;
+    font-variant-numeric:tabular-nums;display:flex;align-items:baseline;gap:12px;flex-wrap:wrap
+  }
+  .hero-unit{font-size:clamp(18px,2.4vw,30px);font-weight:500;letter-spacing:0;color:rgba(255,255,255,.5)}
+  .hero-sub{margin-top:14px;color:rgba(255,255,255,.62);font-size:clamp(14px,1.5vw,17px)}
+  .hero-kpis{
+    display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:16px 20px;
+    margin-top:clamp(28px,4.4vw,46px);padding-top:22px;border-top:1px solid rgba(255,255,255,.13)
+  }
+  .hero-kpis span{display:block;font-size:12px;letter-spacing:.1em;color:rgba(255,255,255,.48);margin-bottom:4px}
+  .hero-kpis strong{font-size:clamp(20px,2.3vw,27px);font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums;display:block}
+  .hero-kpis em{font-style:normal;font-size:12.5px;color:var(--accent);font-weight:500;letter-spacing:.02em}
+
+  /* ---------- Sections ---------- */
+  .section{
+    background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
+    padding:clamp(22px,3.2vw,38px);margin-top:18px
+  }
+  .section-head{display:flex;align-items:baseline;gap:12px;margin-bottom:6px}
+  .idx{font-size:12px;letter-spacing:.12em;color:var(--accent);font-weight:700;font-variant-numeric:tabular-nums}
+  h2{font-size:clamp(21px,2.5vw,28px);letter-spacing:-.025em;font-weight:650}
+  .lede{color:var(--muted);font-size:14px;margin-bottom:20px}
+
+  .legend{display:flex;gap:18px;flex-wrap:wrap;font-size:12.5px;color:var(--muted);margin-bottom:8px}
+  .legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+  .legend .lg-total i{background:var(--ink)}
+  .legend .lg-adas i{background:var(--accent)}
+  .chart{width:100%;height:auto;display:block}
+  .axis{font-size:11px;fill:var(--muted);font-variant-numeric:tabular-nums}
+  .axis.small{font-size:10px;fill:#9a978f}
+  .note{font-size:12px;color:var(--muted);margin-top:10px;line-height:1.55}
+
+  /* ---------- Trip mix ---------- */
+  .seg-block{margin-bottom:8px}
+  .seg-row{display:flex;align-items:center;gap:14px;margin-top:10px}
+  .seg-label{flex:0 0 44px;font-size:12.5px;color:var(--muted)}
+  .segbar{flex:1;display:flex;height:26px;border-radius:999px;overflow:hidden;gap:2px;background:#F0EDE6}
+  .segbar > span{display:block;height:100%}
+  .mix-table{width:100%;border-collapse:collapse;margin-top:22px;font-size:13.5px}
+  .mix-table th{font-weight:500;color:var(--muted);text-align:right;padding:0 0 8px;font-size:12px;letter-spacing:.03em}
+  .mix-table th:first-child{text-align:left}
+  .mix-table td{padding:10px 0;border-top:1px solid var(--line);text-align:right;font-variant-numeric:tabular-nums}
+  .mix-table td:first-child{text-align:left}
+  .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:8px}
+  .mix-name{font-weight:550}
+
+  /* ---------- Highlights ---------- */
+  .stats-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:14px}
+  .stat{
+    border:1px solid var(--line);border-radius:18px;padding:18px 18px 16px;background:#FBFAF7;
+    display:flex;flex-direction:column;gap:2px;min-height:138px
+  }
+  .stat-label{font-size:12px;color:var(--muted);letter-spacing:.04em}
+  .stat-value{font-size:clamp(26px,3.2vw,36px);font-weight:650;letter-spacing:-.03em;font-variant-numeric:tabular-nums;line-height:1.15}
+  .stat-value small{font-size:14px;font-weight:500;color:var(--muted);letter-spacing:0}
+  .stat-sub{font-size:12px;color:var(--muted);margin-top:auto;line-height:1.45}
+  .stat.accent{background:linear-gradient(150deg,#FFF3E8,#FFFDFB);border-color:rgba(255,106,0,.26)}
+
+  /* ---------- Places ---------- */
+  .place{display:grid;grid-template-columns:26px 1fr auto;gap:12px;align-items:center;padding:11px 0;border-top:1px solid var(--line)}
+  .place:first-of-type{border-top:none;padding-top:2px}
+  .place-rank{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+  .place-name{font-size:13.5px;line-height:1.35}
+  .track{height:6px;border-radius:99px;background:#F0EDE6;margin-top:7px;overflow:hidden}
+  .track > i{display:block;height:100%;border-radius:99px;background:var(--ink)}
+  .place:nth-child(1) .track > i{background:var(--accent)}
+  .place-count{font-size:14px;font-variant-numeric:tabular-nums;font-weight:600}
+  .place-count small{font-weight:400;color:var(--muted);font-size:12px;margin-left:2px}
+
+  /* ---------- Charging ---------- */
+  .charge-grid{display:grid;grid-template-columns:170px 1fr;gap:28px;align-items:center}
+  .donut{position:relative;width:170px;height:170px}
+  .donut svg{width:100%;height:100%;transform:rotate(-90deg)}
+  .donut-center{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center}
+  .donut-center strong{font-size:25px;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+  .donut-center span{font-size:11px;color:var(--muted);letter-spacing:.06em;margin-top:2px}
+  .charge-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:18px}
+  .fact span{display:block;font-size:12px;color:var(--muted);margin-bottom:3px}
+  .fact strong{font-size:20px;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+  .fact small{font-weight:400;color:var(--muted);font-size:12px;margin-left:3px}
+
+  /* ---------- Lifetime ---------- */
+  .life-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px 20px}
+  .life-grid span{display:block;font-size:12px;color:var(--muted);margin-bottom:2px}
+  .life-grid strong{font-size:19px;font-weight:600;letter-spacing:-.015em;font-variant-numeric:tabular-nums}
+  .life-grid small{display:block;font-size:11.5px;color:var(--muted);margin-top:1px}
+
+  /* ---------- Footer ---------- */
+  footer{margin-top:22px;padding:0 6px;color:var(--muted);font-size:12px;line-height:1.7}
+  footer h3{font-size:12px;letter-spacing:.12em;color:var(--ink-2);font-weight:600;margin-bottom:6px}
+  footer li{margin:2px 0 2px 16px}
+  .sig{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:16px;padding-top:12px;border-top:1px solid var(--line);font-size:11.5px}
+
+  @media (max-width:640px){
+    .charge-grid{grid-template-columns:1fr;gap:18px}
+    .seg-label{flex-basis:36px}
+    .mix-table{font-size:12.5px}
+  }
+  @media print{
+    @page{size:A4;margin:9mm}
+    body{background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+    .wrap{max-width:none;padding:0}
+    .section{break-inside:avoid;border-color:#ddd}
+    .hero{break-inside:avoid}
+    .stats-grid,.charge-grid{break-inside:avoid}
+  }
+</style>
+</head>
+<body>
+<main class="wrap">
+
+  <header class="hero">
+    <div class="hero-top">
+      <span class="tag"><i></i><span data-bind="meta.vehicle.model"></span> · <span data-bind="meta.vehicle.plate"></span></span>
+      <span class="hero-date">YYYY.01.01 — 12.31</span>
+    </div>
+    <p class="hero-eyebrow">年度用车报告（示例数据）</p>
+    <div class="hero-number"><span data-bind="annual.totalKm" data-fmt="k1"></span><span class="hero-unit">km</span></div>
+    <p class="hero-sub"><span data-bind="meta.coverageDays"></span> 天里，有 <b data-bind="annual.activeDays" data-fmt="k0"></b> 天在路上。</p>
+    <div class="hero-kpis">
+      <div><span>智驾里程</span><strong><span data-bind="annual.adasKm" data-fmt="k0"></span> km</strong><em>占总里程 <span data-bind="annual.adasSharePct" data-fmt="pct"></span></em></div>
+      <div><span>出行天数</span><strong><span data-bind="annual.activeDays" data-fmt="k0"></span> 天</strong><em>日均 <span data-bind="annual.avgKmPerActiveDay" data-fmt="k1"></span> km</em></div>
+      <div><span>在路上</span><strong><span data-bind="annual.totalHours" data-fmt="k1"></span> h</strong><em><span data-bind="annual.trips" data-fmt="k0"></span> 趟行程</em></div>
+      <div><span>总耗电</span><strong><span data-bind="annual.energyKwh" data-fmt="k1"></span> kWh</strong><em>平均 <span data-bind="annual.consumptionKwhPer100km" data-fmt="k1"></span> kWh/100km</em></div>
+    </div>
+  </header>
+
+  <section class="section">
+    <div class="section-head"><span class="idx">01</span><h2>月度节奏</h2></div>
+    <p class="lede">总里程与智驾里程，按月看这一年的起伏。柱子下面的小字是当月智驾占比。</p>
+    <div class="legend">
+      <span class="lg-total"><i></i>总里程</span>
+      <span class="lg-adas"><i></i>智驾里程</span>
+    </div>
+    <svg id="chartMonthly" class="chart" viewBox="0 0 980 348" role="img" aria-label="年度月度总里程与智驾里程柱状图"></svg>
+    <p class="note">＊若某月智驾里程（按日汇总）高于总里程（按行程明细汇总），属于口径不同，该月占比显示「—」并在此说明。</p>
+  </section>
+
+  <section class="section">
+    <div class="section-head"><span class="idx">02</span><h2>行程结构</h2></div>
+    <p class="lede">按里程和按趟次两种视角看这一年：长途趟次少，但里程占比高。</p>
+
+    <div class="seg-block">
+      <div class="seg-row"><span class="seg-label">按里程</span><div class="segbar" id="segKm"></div></div>
+      <div class="seg-row"><span class="seg-label">按趟次</span><div class="segbar" id="segTrips"></div></div>
+    </div>
+
+    <table class="mix-table">
+      <thead>
+        <tr><th>行程类型</th><th>趟次</th><th>趟次占比</th><th>里程 (km)</th><th>里程占比</th><th>趟均 (km)</th></tr>
+      </thead>
+      <tbody id="mixBody"></tbody>
+    </table>
+  </section>
+
+  <section class="section">
+    <div class="section-head"><span class="idx">03</span><h2>年度之最</h2></div>
+    <div class="stats-grid" id="highlights"></div>
+  </section>
+
+  <section class="section">
+    <div class="section-head"><span class="idx">04</span><h2>常去的地方</h2></div>
+    <p class="lede">按到访次数排列的 5 个地点。</p>
+    <div id="places"></div>
+  </section>
+
+  <section class="section">
+    <div class="section-head"><span class="idx">05</span><h2>充电与能耗</h2></div>
+    <p class="lede">充电记录可能只覆盖部分月份，覆盖范围见数据说明。</p>
+    <div class="charge-grid">
+      <div class="donut">
+        <svg viewBox="0 0 120 120" id="donutSvg"></svg>
+        <div class="donut-center"><strong data-bind="charging.kwh" data-fmt="k1"></strong><span>度电</span></div>
+      </div>
+      <div class="charge-facts">
+        <div class="fact"><span>预估充电费用</span><strong>¥<span data-bind="charging.costCny" data-fmt="k2"></span></strong></div>
+        <div class="fact"><span>交流慢充</span><strong><span data-bind="charging.acKwh" data-fmt="k1"></span><small>度</small></strong></div>
+        <div class="fact"><span>直流快充</span><strong><span data-bind="charging.dcKwh" data-fmt="k1"></span><small>度</small></strong></div>
+        <div class="fact"><span>年度总耗电</span><strong><span data-bind="annual.energyKwh" data-fmt="k1"></span><small>kWh</small></strong></div>
+        <div class="fact"><span>平均电耗</span><strong><span data-bind="annual.consumptionKwhPer100km" data-fmt="k1"></span><small>kWh/100km</small></strong></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section-head"><span class="idx">06</span><h2>生涯累计</h2></div>
+    <p class="lede">绑定车辆以来的累计数据，不拆分年份。</p>
+    <div class="life-grid">
+      <div><span>累计智驾</span><strong><span data-bind="lifetime.adasKm" data-fmt="k0"></span> km</strong><small><span data-bind="lifetime.adasHours" data-fmt="k1"></span> 小时 · <span data-bind="lifetime.percentile"></span></small></div>
+      <div><span>NOA</span><strong><span data-bind="lifetime.noaKm" data-fmt="k0"></span> km</strong><small>领航辅助</small></div>
+      <div><span>ACC / LCC</span><strong><span data-bind="lifetime.accLccKm" data-fmt="k0"></span> km</strong><small>自适应巡航 / 车道居中</small></div>
+      <div><span>自动泊车</span><strong><span data-bind="lifetime.autoParkCount" data-fmt="k0"></span> 次</strong><small>累计</small></div>
+      <div><span>代客泊车</span><strong><span data-bind="lifetime.valetParkCount" data-fmt="k0"></span> 次</strong><small>累计</small></div>
+      <div><span>累计总里程</span><strong><span data-bind="lifetime.totalKm" data-fmt="k1"></span> km</strong><small>截至 12.24</small></div>
+    </div>
+  </section>
+
+  <footer>
+    <h3>数据说明</h3>
+    <ul id="caveats"></ul>
+    <div class="sig">
+      <span>数据源：小米汽车 App 车辆助手（xiaomiev-skill）· 车辆 <span data-bind="meta.vehicle.nickname"></span></span>
+      <span>生成于 <span data-bind="meta.generatedAt"></span></span>
+    </div>
+  </footer>
+
+</main>
+
+<script>
+const DATA = {
+  "meta": {
+    "coverageDays": 365,
+    "generatedAt": "YYYY-MM-DD",
+    "vehicle": {
+      "nickname": "示例车辆",
+      "model": "示例车型",
+      "plate": "示例车牌",
+      "otaVersion": "1.0.0",
+      "odometerKm": 12345.6
+    }
+  },
+  "annual": {
+    "totalKm": 12345.6,
+    "trips": 500,
+    "totalHours": 300.0,
+    "activeDays": 200,
+    "avgKmPerActiveDay": 61.7,
+    "avgTripsPerActiveDay": 2.5,
+    "avgKmPerTrip": 24.7,
+    "weightedAvgSpeedKmh": 45.0,
+    "maxSpeedKmh": 120,
+    "energyKwh": 2000.0,
+    "consumptionKwhPer100km": 16.2,
+    "adasKm": 9000,
+    "adasSharePct": 72.9,
+    "adasHours": 200.0,
+    "parkingTotal": 100
+  },
+  "monthly": [
+    {
+      "label": "1月",
+      "totalKm": 1000,
+      "adasKm": 750,
+      "adasSharePct": 75.0
+    },
+    {
+      "label": "2月",
+      "totalKm": 1100,
+      "adasKm": 660,
+      "adasSharePct": 60.0
+    },
+    {
+      "label": "3月",
+      "totalKm": 900,
+      "adasKm": 450,
+      "adasSharePct": 50.0
+    },
+    {
+      "label": "4月",
+      "totalKm": 800,
+      "adasKm": 640,
+      "adasSharePct": 80.0
+    },
+    {
+      "label": "5月",
+      "totalKm": 1000,
+      "adasKm": 950,
+      "adasSharePct": 95.0
+    },
+    {
+      "label": "6月",
+      "totalKm": 1200,
+      "adasKm": 1080,
+      "adasSharePct": 90.0
+    },
+    {
+      "label": "7月",
+      "totalKm": 1000,
+      "adasKm": 650,
+      "adasSharePct": 65.0
+    },
+    {
+      "label": "8月",
+      "totalKm": 900,
+      "adasKm": 630,
+      "adasSharePct": 70.0
+    },
+    {
+      "label": "9月",
+      "totalKm": 800,
+      "adasKm": 768,
+      "adasSharePct": 96.0
+    },
+    {
+      "label": "10月",
+      "totalKm": 1100,
+      "adasKm": 935,
+      "adasSharePct": 85.0
+    },
+    {
+      "label": "11月",
+      "totalKm": 1200,
+      "adasKm": 840,
+      "adasSharePct": 70.0
+    },
+    {
+      "label": "12月",
+      "totalKm": 1345.6,
+      "adasKm": 647,
+      "adasSharePct": 48.1,
+      "partial": true
+    }
+  ],
+  "tripMix": [
+    {
+      "key": "mid",
+      "label": "中途行程",
+      "trips": 220,
+      "tripSharePct": 44.0,
+      "km": 6000,
+      "kmSharePct": 48.6
+    },
+    {
+      "key": "commute",
+      "label": "短途通勤",
+      "trips": 150,
+      "tripSharePct": 30.0,
+      "km": 1800,
+      "kmSharePct": 14.6
+    },
+    {
+      "key": "micro",
+      "label": "极短途",
+      "trips": 110,
+      "tripSharePct": 22.0,
+      "km": 250,
+      "kmSharePct": 2.0
+    },
+    {
+      "key": "long",
+      "label": "长途",
+      "trips": 20,
+      "tripSharePct": 4.0,
+      "km": 4295.6,
+      "kmSharePct": 34.8,
+      "avgSpeedKmh": 82.7
+    }
+  ],
+  "highlights": {
+    "longestTrip": {
+      "date": "示例日期",
+      "km": 300.0,
+      "durationMin": 180,
+      "startTime": "08:00",
+      "endTime": "11:00",
+      "avgSpeedKmh": 100.0,
+      "maxSpeedKmh": 120,
+      "from": "示例出发地",
+      "to": "示例目的地"
+    },
+    "busiestDayKm": {
+      "date": "示例日期",
+      "km": 350.0,
+      "trips": 3
+    },
+    "busiestDayTrips": {
+      "date": "示例日期",
+      "trips": 12,
+      "km": 180.0
+    },
+    "fastestDay": {
+      "date": "示例日期",
+      "maxSpeedKmh": 120,
+      "tripKm": 200.0
+    }
+  },
+  "places": [
+    {
+      "name": "示例地点 A",
+      "visits": 120
+    },
+    {
+      "name": "示例地点 B",
+      "visits": 90
+    },
+    {
+      "name": "示例地点 C",
+      "visits": 60
+    },
+    {
+      "name": "示例地点 D",
+      "visits": 30
+    },
+    {
+      "name": "示例地点 E",
+      "visits": 15
+    }
+  ],
+  "charging": {
+    "kwh": 1500.0,
+    "costCny": 600.0,
+    "acKwh": 1300.0,
+    "dcKwh": 200.0,
+    "coverage": "示例覆盖范围（如 1–12 月）"
+  },
+  "lifetime": {
+    "totalKm": 12345.6,
+    "adasKm": 9000,
+    "adasHours": 200.0,
+    "noaKm": 8500.0,
+    "accLccKm": 500.0,
+    "autoParkCount": 100,
+    "valetParkCount": 300,
+    "percentile": "示例百分位"
+  },
+  "caveats": [
+    "统计周期与截至日期写在这里（车辆助手口径截至昨天）。",
+    "口径不同的月份：智驾里程按日汇总、总里程按行程明细汇总，占比显示「—」。",
+    "充电记录只覆盖部分月份时，写明覆盖范围与度数。",
+    "NOA / ACC / 自动泊车 / 代客泊车为车辆绑定以来的生涯累计，不拆分年份。",
+    "行程明细依赖车机「行程回顾」开关，开关关闭时总里程类数据不可得。"
+  ]
+};
+
+/* ---------- helpers ---------- */
+const fmt = {
+  k0: v => Math.round(v).toLocaleString('en-US'),
+  k1: v => Number(v).toLocaleString('en-US', {minimumFractionDigits:1, maximumFractionDigits:1}),
+  k2: v => Number(v).toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2}),
+  pct: v => Number(v).toFixed(1) + '%'
+};
+const pick = (o, path) => path.split('.').reduce((a, k) => a == null ? a : a[k], o);
+
+function bindAll(root = document) {
+  root.querySelectorAll('[data-bind]').forEach(el => {
+    const v = pick(DATA, el.dataset.bind);
+    if (v == null) return;
+    el.textContent = el.dataset.fmt && fmt[el.dataset.fmt] ? fmt[el.dataset.fmt](v) : v;
+  });
+}
+
+/* ---------- 01 monthly chart ---------- */
+function renderMonthly() {
+  const svg = document.getElementById('chartMonthly');
+  const W = 980, H = 348, L = 52, R = 12, T = 16, B = 56;
+  const m = DATA.monthly;
+  const max = 3000;
+  const plotH = H - T - B;
+  const band = (W - L - R) / m.length;
+  const bw = 20, gap = 6;
+  const y = v => T + plotH * (1 - v / max);
+  let s = '';
+  [0, 1000, 2000, 3000].forEach(t => {
+    const yy = y(t);
+    s += `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}" stroke="rgba(22,24,29,.09)" stroke-width="1"/>`;
+    s += `<text x="${L - 10}" y="${yy + 4}" text-anchor="end" class="axis">${t.toLocaleString('en-US')}</text>`;
+  });
+  m.forEach((d, i) => {
+    const cx = L + band * i + band / 2;
+    const ht = plotH * d.totalKm / max;
+    const ha = plotH * d.adasKm / max;
+    const x1 = cx - gap / 2 - bw, x2 = cx + gap / 2;
+    s += `<rect x="${x1}" y="${H - B - ht}" width="${bw}" height="${ht}" rx="5" fill="#16181D"><title>${d.label} 总里程 ${d.totalKm} km</title></rect>`;
+    s += `<rect x="${x2}" y="${H - B - ha}" width="${bw}" height="${ha}" rx="5" fill="#FF6A00"><title>${d.label} 智驾 ${d.adasKm} km${d.adasSharePct != null ? ' · 占比 ' + d.adasSharePct + '%' : ''}</title></rect>`;
+    s += `<text x="${cx}" y="${H - B + 20}" text-anchor="middle" class="axis">${d.label}${d.partial ? '*' : ''}</text>`;
+    s += `<text x="${cx}" y="${H - B + 38}" text-anchor="middle" class="axis small">${d.adasSharePct == null ? '—' : d.adasSharePct + '%'}</text>`;
+  });
+  svg.innerHTML = s;
+}
+
+/* ---------- 02 trip mix ---------- */
+const MIX_COLORS = {mid:'var(--c-mid)', commute:'var(--c-commute)', micro:'var(--c-micro)', long:'var(--c-long)'};
+function renderTripMix() {
+  const mkBar = (key, elId) => {
+    document.getElementById(elId).innerHTML = DATA.tripMix.map(t =>
+      `<span style="flex:${t[key]} 1 0;background:${MIX_COLORS[t.key]}" title="${t.label} ${t[key]}%"></span>`).join('');
+  };
+  mkBar('kmSharePct', 'segKm');
+  mkBar('tripSharePct', 'segTrips');
+
+  document.getElementById('mixBody').innerHTML = DATA.tripMix.map(t => {
+    const avg = t.km / t.trips;
+    return `<tr>
+      <td><span class="dot" style="background:${MIX_COLORS[t.key]}"></span><span class="mix-name">${t.label}</span></td>
+      <td>${fmt.k0(t.trips)}</td>
+      <td>${t.tripSharePct.toFixed(1)}%</td>
+      <td>${fmt.k1(t.km)}</td>
+      <td>${t.kmSharePct.toFixed(1)}%</td>
+      <td>${avg >= 100 ? fmt.k0(avg) : avg.toFixed(1)}</td>
+    </tr>`;
+  }).join('');
+}
+
+/* ---------- 03 highlights ---------- */
+function renderHighlights() {
+  const h = DATA.highlights;
+  const items = [
+    {cls:'accent', label:'最远单趟', value:`${fmt.k1(h.longestTrip.km)}`, unit:'km',
+      sub:`${h.longestTrip.date} · ${h.longestTrip.startTime}–${h.longestTrip.endTime} · ${h.longestTrip.from} → ${h.longestTrip.to}`},
+    {label:'单日最高里程', value:`${fmt.k1(h.busiestDayKm.km)}`, unit:'km',
+      sub:`${h.busiestDayKm.date} · ${h.busiestDayKm.trips} 趟`},
+    {label:'单日最多趟次', value:`${h.busiestDayTrips.trips}`, unit:'趟',
+      sub:`${h.busiestDayTrips.date} · 共 ${h.busiestDayTrips.km} km`},
+    {label:'最高车速', value:`${h.fastestDay.maxSpeedKmh}`, unit:'km/h',
+      sub:`${h.fastestDay.date} · 当日行程 ${h.fastestDay.tripKm} km`}
+  ];
+  document.getElementById('highlights').innerHTML = items.map(it => `
+    <div class="stat ${it.cls || ''}">
+      <span class="stat-label">${it.label}</span>
+      <div class="stat-value">${it.value} <small>${it.unit}</small></div>
+      <span class="stat-sub">${it.sub}</span>
+    </div>`).join('');
+}
+
+/* ---------- 04 places ---------- */
+function renderPlaces() {
+  const max = Math.max(...DATA.places.map(p => p.visits));
+  document.getElementById('places').innerHTML = DATA.places.map((p, i) => `
+    <div class="place">
+      <span class="place-rank">0${i + 1}</span>
+      <div>
+        <div class="place-name">${p.name}</div>
+        <div class="track"><i style="width:${(p.visits / max * 100).toFixed(1)}%"></i></div>
+      </div>
+      <span class="place-count">${p.visits}<small>次</small></span>
+    </div>`).join('');
+}
+
+/* ---------- 05 charging donut ---------- */
+function renderDonut() {
+  const c = DATA.charging;
+  const total = c.acKwh + c.dcKwh;
+  const ac = c.acKwh / total;
+  const r = 46, C = 2 * Math.PI * r;
+  const svg = document.getElementById('donutSvg');
+  svg.innerHTML = `
+    <circle cx="60" cy="60" r="${r}" fill="none" stroke="#FF6A00" stroke-width="16"/>
+    <circle cx="60" cy="60" r="${r}" fill="none" stroke="#16181D" stroke-width="16"
+      stroke-dasharray="${(C * ac).toFixed(2)} ${C.toFixed(2)}" stroke-linecap="butt"/>
+    <title>交流 ${fmt.k1(c.acKwh)} 度（${(ac * 100).toFixed(0)}%）· 直流 ${fmt.k1(c.dcKwh)} 度</title>`;
+}
+
+function renderCaveats() {
+  document.getElementById('caveats').innerHTML = DATA.caveats.map(c => `<li>${c}</li>`).join('');
+}
+
+bindAll();
+renderMonthly();
+renderTripMix();
+renderHighlights();
+renderPlaces();
+renderDonut();
+renderCaveats();
+</script>
+</body>
+</html>

@@ -1,0 +1,51 @@
+{
+  "version": "1.0",
+  "about": "年度用车报告固定提示词包；{year} 替换为四位年份。在 skill 目录运行：python3 scripts/xiaomiev.py chat \"<prompt>\" --json",
+  "prompts": [
+    {
+      "id": "P1",
+      "intent": "annual-overview",
+      "prompt": "请给我 {year} 年度用车统计总览：总里程、智驾里程、智驾时长、出行天数、自动泊车次数、代客泊车次数等所有能查到的年度数据",
+      "fields": ["annual.*", "tripMix", "highlights"]
+    },
+    {
+      "id": "P2",
+      "intent": "monthly-breakdown",
+      "prompt": "请给我 {year} 年 1 月到 12 月每个月的行驶里程和辅助驾驶里程明细",
+      "fields": ["monthly[].totalKm", "monthly[].adasKm", "monthly[].adasSharePct"]
+    },
+    {
+      "id": "P3",
+      "intent": "charging",
+      "prompt": "{year} 年我充电多少次？充了多少度电？",
+      "fields": ["charging.kwh", "charging.costCny", "charging.acKwh", "charging.dcKwh", "charging.coverage"]
+    },
+    {
+      "id": "P4",
+      "intent": "places-and-longest-trip",
+      "prompt": "{year} 年里 NOA 和 ACC/LCC 分别用了多少公里？另外这一年我最常去的地方或最长的一次行程目的地是哪里？",
+      "fields": ["places", "highlights.longestTrip", "lifetime.noaKm", "lifetime.accLccKm"]
+    },
+    {
+      "id": "P5",
+      "intent": "charging-fallback",
+      "prompt": "{year} 年我的充电统计和能耗数据能查到吗？比如充电次数、充入电量、平均电耗、充电花费",
+      "fields": ["charging", "annual.consumptionKwhPer100km"]
+    },
+    {
+      "id": "P6",
+      "intent": "overview-retry",
+      "prompt": "请给我 {year} 年度用车统计总览：总里程、智驾里程、智驾时长、出行天数、自动泊车次数、代客泊车次数等所有能查到的年度数据",
+      "fields": ["annual.*"],
+      "note": "P1 返回 upstream_incomplete 时重试；同一问题最多 3 次"
+    }
+  ],
+  "guardrails": {
+    "upstream_incomplete": "等 2 秒重试，最多 3 次；再失败就精简问题重问",
+    "adasGreaterThanTotal": "该月 adasSharePct 置 null，页面显示 — 并加脚注（按日汇总 vs 按行程明细口径不同）",
+    "chargingPartialCoverage": "charging.coverage 写明覆盖月份，页面 lede 与 caveats 标出",
+    "lifetimeNotAnnual": "NOA / ACC-LCC / 自动泊车 / 代客泊车只进 lifetime，不参与年度计算",
+    "tripReviewToggle": "行程回顾关闭时总里程不可得，先请用户打开",
+    "privacy": "公开场合车牌 / VIN / 地点 / 真实里程一律用占位"
+  }
+}
