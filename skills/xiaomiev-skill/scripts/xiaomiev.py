@@ -93,7 +93,12 @@ def read_settings(path):
 
 
 def settings_path():
-    return Path(__file__).resolve().parents[1] / '.env'
+    local = Path(__file__).resolve().parents[1] / '.env'
+    if local.exists():
+        return local
+    root = os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config'
+    fallback = Path(root) / 'xiaomiev-skill' / '.env'
+    return fallback if fallback.exists() else local
 
 
 def photo_cache():

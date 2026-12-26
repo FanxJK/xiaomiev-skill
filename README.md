@@ -43,7 +43,7 @@ npx skills add FanxJK/xiaomiev-skill --skill xiaomiev-skill
 ### 绑定车辆
 
 1. **获取凭据**。从本人已登录的小米汽车 App 抓包，找到 `https://account.xiaomi.com/pass/serviceLogin` 中带 `sid=iccc_app_api` 的请求。从同一条请求的 `Cookie` 取 `passToken`、`userId` 和 `deviceId`。
-2. **填写 `.env`**。将仓库的 [`.env.example`](.env.example) 复制到 `SKILL.md` 所在目录，命名为 `.env`，填入三项凭据。
+2. **填写 `.env`**。将仓库的 [`.env.example`](.env.example) 复制到 `SKILL.md` 所在目录，命名为 `.env`，填入三项凭据。安装目录没有 `.env` 时，使用 `${XDG_CONFIG_HOME:-~/.config}/xiaomiev-skill/.env`。
 3. **绑定车辆**。在 `SKILL.md` 所在目录运行 `python3 scripts/xiaomiev.py bind`。本人车辆和小米汽车 App 已授权给当前账号的车辆均可绑定。单车自动绑定，多车可在交互终端按序号选择，或用 `bind --car "车辆名"`、`bind --car "车牌号"` 或 `bind --car "VIN"` 指定。绑定成功后，默认车辆写回 `.env`。
 
 ### 命令示例
@@ -86,6 +86,10 @@ python3 -m pip install pycryptodome
 ---
 
 ## 更新日志
+
+### 2026-12-27
+
+- 支持从 XDG 配置目录读取和更新 `.env`。
 
 ### 2026-12-14
 
